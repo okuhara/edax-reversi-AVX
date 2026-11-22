@@ -8,12 +8,12 @@
  * evolution of the search engine. Here is a summary of the commands:
  *
  * Options:
- * Options must be entered in the form '[set] <option> [=] <value>', with [set] and\n[=] being optional.
+ * Options must be entered in the form '[set] <option> [=] <value>', with [set] and [=] being optional.
  *   -verbose [n]          set Edax verbosity (default 1).
- *   -noise [n]            start displaying Edax search result from this depth\n  (default 0).
- *   -width [n]            display edax search results using <width> characters\n  (default 80).
+ *   -noise [n]            start displaying Edax search result from this depth (default 0).
+ *   -width [n]            display edax search results using <width> characters (default 80).
  *   -hash-table-size [n]  set hashtable size (default 21 bits).
- *   -n-tasks [n]          control the number of parallel threads used in searching\n  (default: the number of logical CPUs).
+ *   -n-tasks [n]          control the number of parallel threads used in searching (default: the number of logical CPUs).
  *   -l|level [n]          search using limited depth (default 21).
  *   -t|game-time <time>   search using limited time per game.
  *   -move-time <time>     search using limited time per move.
@@ -84,11 +84,11 @@
  *   -solve <file> [hard-file]   Solve problems from an OBF file.
  *   -script-to-obf [file]Convert a script to an obf file.
  *   -wtest [file]        check the theoric scores of a wthor base file.
- *   -count games [d]     compute the number of moves from the current position up\n  to depth [d].
+ *   -count games [d]     compute the number of moves from the current position up to depth [d].
  *   -perft [d]           same as above, but without hash table.
- *   -estimate [d] [n]    estimate the number of moves from the current position up\n  to depth [d].
- *   -count positions [d] compute the number of positions from the current position\n  up to depth [d].
- *   -count shapes [d]    compute the number of shapes from the current position up\n  to depth [d].
+ *   -estimate [d] [n]    estimate the number of moves from the current position up to depth [d].
+ *   -count positions [d] compute the number of positions from the current position up to depth [d].
+ *   -count shapes [d]    compute the number of shapes from the current position up to depth [d].
  *
  *
  * @date 1998 - 2026
@@ -176,12 +176,12 @@ void ui_free_edax(UI *ui)
 void help_options(void)
 {
 	printf("Options:\n"
-		"Options must be entered in the form '[set] <option> [=] <value>', with [set] and\n[=] being optional.\n"
+		"Options must be entered in the form '[set] <option> [=] <value>', with [set] and [=] being optional.\n"
 		"  verbose [n]          set Edax verbosity (default 1).\n"
-		"  noise [n]            start displaying Edax search result from this depth\n  (default 0).\n"
-		"  width [n]            display edax search results using <width> characters\n  (default 80).\n"
+		"  noise [n]            start displaying Edax search result from this depth (default 0).\n"
+		"  width [n]            display edax search results using <width> characters (default 80).\n"
 		"  hash-table-size [n]  set hashtable size (default 21 bits).\n"
-		"  n-tasks [n]          control the number of parallel threads used in searching\n  (default: the number of logical CPUs).\n"
+		"  n-tasks [n]          control the number of parallel threads used in searching (default: the number of logical CPUs).\n"
 		"  l|level [n]          search using limited depth (default 21).\n"
 		"  t|game-time <time>   search using limited time per game.\n"
 		"  move-time <time>     search using limited time per move.\n"
@@ -247,15 +247,15 @@ void help_book(void)
 		"  deviate <n1> <n2>   add positions by deviating with a relative error <n1> and an absolute error <n2>.\n"
 		"  deviate2 <n1> <n2>  add positions with a per-move loss limit <n1> and a cumulative loss limit for both players <n2>; skip solved leaves.\n"
 		"  deviate3 <n1> <n2>  same loss limits as deviate2, including solved leaves.\n"
-		"  deviate.. <n1> <n2> export <file> [leaf|ends|all]  write the lines that deviate, deviate2 or deviate3 walks to a text file, without adding positions: the\n  positions whose leaf it would expand (leaf, default), the ends of its lines\n  (ends), or every position of its lines (all).\n"
+		"  deviate.. <n1> <n2> export <file> [leaf|ends|all]  write the lines that deviate, deviate2 or deviate3 walks to a text file, without adding positions: the positions whose leaf it would expand (leaf, default), the ends of its lines (ends), or every position of its lines (all).\n"
 		"  enhance <n1> <n2>   add positions by improving score accuracy with a midgame error <n1> and an endcut error <n2>.\n"
-		"  fill [n] [n1 n2]    add positions between existing positions exactly <n> moves apart (default 1); with <n1> <n2>, only from the positions that deviate3\n  <n1> <n2> walks.\n"
-		"  fill2 [n] [n1 n2]   same as fill (default 2), only through the leaf (best move not in the book yet) of a position; with <n1> <n2>, only from the leaves\n  that deviate3 <n1> <n2> would expand.\n"
-		"  play [n]            expand the positions without link to the depth of the book; with <n>, only those from the current position, then play on from them while\n  a position has <n> empty squares or more.\n"
+		"  fill [n] [n1 n2]    add positions between existing positions exactly <n> moves apart (default 1); with <n1> <n2>, only from the positions that deviate3 <n1> <n2> walks.\n"
+		"  fill2 [n] [n1 n2]   same as fill (default 2), only through the leaf (best move not in the book yet) of a position; with <n1> <n2>, only from the leaves that deviate3 <n1> <n2> would expand.\n"
+		"  play [n]            expand the positions without link to the depth of the book; with <n>, only those from the current position, then play on from them while a position has <n> empty squares or more.\n"
 		"  exhaust             add every move from the current position to the depth of the book (the number of positions grows very fast with the depth).\n"
-		"  extract [draw] <file> write the lines of the best moves (the draws) to a game file; extract all <file>: all the lines of the book. The games of the file\n  are kept.\n"
-		"  extend              from the current position, expand the leaves that no link is better than (as good as the best link, or no link), until none is left.\n"
-		"  leaf recalculate <n1> <n2>  search again the leaves that deviate <n1> <n2> would expand (leaf recalculate2: deviate2; 3, 4: the leaves of all the positions\n  of the walk of deviate, deviate2).\n"
+		"  extract [draw] <file> write the lines of the best moves (the draws) to a game file; extract all <file>: all the lines of the book. The games of the file are kept.\n"
+		"  extend              from the current position, expand the leaves that no link is better than (as good as the best link, or no link), until none is left.\n");
+	printf(	"  leaf recalculate <n1> <n2>  search again the leaves that deviate <n1> <n2> would expand (leaf recalculate2: deviate2; 3, 4: the leaves of all the positions of the walk of deviate, deviate2).\n"
 		"  leaf expand [n1 n2] expand the leaves better than every link of their position; with <n1> <n2>, only in the walk of deviate3 <n1> <n2>.\n"
 		"  prune               remove unreachable positions.\n"
 		"  subtree             only keep positions from the current position.\n"
@@ -268,6 +268,20 @@ void help_book(void)
 		"  findline id=<n> target=<position> ... the lines from the current position to a position, through book positions only.\n"
 		"  reducecount id=<n> x=<n1> y=<n2>  the positions that reduce <n1> <n2> would keep and remove.\n"
 		"  (these six commands run beside the others and only read the book; \"stop id=<n>\" stops one of them.)\n");
+}
+
+/**
+ * @brief print base's help.
+ */
+void help_base(void)
+{
+	printf("\nGame DataBase :\n"
+		"  convert [file_in] [file_out]     convert between different format; the games are added to those of <file_out>.\n"
+		"  unique [file_in] [file_out]      remove doublons in the base; the games are added to those of <file_out>.\n"
+		"  check [file_in] [n]              check error in the last <n> moves.\n"
+		"  correct [file_in] [n]            correct error in the last <n> moves.\n"
+		"  complete [file_in]               complete a database by playing the last missing moves.\n"
+		"  problem [file_in] [n] [file_out] build a set of problems from a game database with <n> empties.\n");
 }
 
 /**
@@ -286,20 +300,6 @@ void help_test(void)
 		"  estimate [d] [n]    estimate the number of moves from the current position up to depth [d].\n"
 		"  count positions [d] compute the number of positions from the current position up to depth [d].\n"
 		"  count shapes [d]    compute the number of shapes from the current position up to depth [d].\n");
-}
-
-/**
- * @brief print base's help.
- */
-void help_base(void)
-{
-	printf("\nGame DataBase :\n"
-		"  convert [file_in] [file_out]     convert between different format.\n"
-		"  unique [file_in] [file_out]      remove doublons in the base.\n"
-		"  check [file_in] [n]              check error in the last <n> moves.\n"
-		"  correct [file_in] [n]            correct error in the last <n> moves.\n"
-		"  complete [file_in]               complete a database by playing the last missing moves.\n"
-		"  problem [file_in] [n] [file_out] build a set of problems from a game database with <n> empties.\n");
 }
 
 /**
