@@ -78,7 +78,7 @@ void wthor_edaxify(const char*);
 void base_init(Base*);
 void base_free(Base*);
 bool base_load(Base*, const char*);
-bool base_save(const Base*, const char*, const bool);
+bool base_save(const Base*, const char*);
 bool base_replace(const Base*, const char*);
 bool base_add_file(const char*, const char*, const bool);
 bool base_append(Base*, const Game*);
@@ -92,7 +92,8 @@ void base_writer_abort(BaseWriter*);
 void base_to_problem(Base*, const int, const char*);
 void base_to_FEN(Base*, const int, const char*);
 void base_analyze(Base*, struct Search*, const int, const bool);
-void base_complete(Base*, struct Search*, const int);
+void base_complete(Base*, struct Search*);
+bool base_complete_file(const char*, struct Search*);
 void base_unique(Base*);
 void base_compare(const char*, const char*);
 

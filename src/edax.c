@@ -1204,8 +1204,8 @@ void ui_loop_edax(UI *ui)
 					base_analyze(&base, &play->search, n_empties, false);
 
 				// terminate unfinished base
-				// } else if (strcmp(base_cmd, "complete") == 0) {
-				//	base_complete_file(base_file, &play->search);
+				} else if (strcmp(base_cmd, "complete") == 0) {
+					base_complete_file(base_file, &play->search);
 
 				// convert a base to another format
 				} else if (strcmp(base_cmd, "convert") == 0) {
