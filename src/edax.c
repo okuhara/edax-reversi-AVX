@@ -586,7 +586,7 @@ void ui_loop_edax(UI *ui)
 				}
 
 			// direct symmetry...
-			} else if (strcmp(cmd, "symmetry") == 0) {
+			} else if (strcmp(cmd, "symetry") == 0 || strcmp(cmd, "symmetry") == 0) { // (symmetry: the word of Edax 4.5.6 and 4.7)
 				int sym = string_to_int(param, 1);
 				if (sym < 0 || sym >= 16) {
 					warn("symmetry parameter should be a number between 0 and 15\n");
@@ -1027,7 +1027,7 @@ void ui_loop_edax(UI *ui)
 						base_init(&base);
 						book_extract_skeleton(book, &base);
 						if (book->failed) warn("book extract: the lines could not all be held in memory: %s is left as it is\n", book_file);
-						else if (!base_save(&base, book_file, false)) warn("book extract: the games were not saved to %s\n", book_file);
+						else if (!base_save(&base, book_file)) warn("book extract: the games were not saved to %s\n", book_file);
 						base_free(&base);
 					}
 
@@ -1204,31 +1204,26 @@ void ui_loop_edax(UI *ui)
 					base_analyze(&base, &play->search, n_empties, false);
 
 				// terminate unfinished base
-				} else if (strcmp(base_cmd, "complete") == 0) {
-					if (base_load(&base, base_file)) { // a file which was not loaded (or not completely) is kept as it is
-						base_param = parse_word(base_param, base_file, FILENAME_MAX);
-						base_complete(&base, &play->search, options.level);
-						base_save(&base, base_file, false);
-					}
+				// } else if (strcmp(base_cmd, "complete") == 0) {
+				//	base_complete_file(base_file, &play->search);
 
 				// convert a base to another format
 				} else if (strcmp(base_cmd, "convert") == 0) {
-					base_load(&base, base_file);
-					base_param = parse_word(base_param, base_file, FILENAME_MAX);
-					base_save(&base, base_file, false);
+					char to_file[FILENAME_MAX + 1];
+					base_param = parse_word(base_param, to_file, FILENAME_MAX);
+					base_add_file(base_file, to_file, false); // (after the games that the output holds)
 
-				// convert & append a base to another file
+				// add the games of a base to another one (base append of Edax 4.7)
 				} else if (strcmp(base_cmd, "append") == 0) {
-					base_load(&base, base_file);
-					base_param = parse_word(base_param, base_file, FILENAME_MAX);
-					base_save(&base, base_file, true);
+					char to_file[FILENAME_MAX + 1];
+					base_param = parse_word(base_param, to_file, FILENAME_MAX);
+					base_add_file(base_file, to_file, false);
 
 				// make a base unique by removing identical games
 				} else if (strcmp(base_cmd, "unique") == 0) {
-					base_load(&base, base_file);
-					base_param = parse_word(base_param, base_file, FILENAME_MAX);
-					base_unique(&base);
-					base_save(&base, base_file, false);
+					char to_file[FILENAME_MAX + 1];
+					base_param = parse_word(base_param, to_file, FILENAME_MAX);
+					base_add_file(base_file, to_file, true);
 
 				// compare two game bases
 				} else if (strcmp(base_cmd, "compare") == 0) {
