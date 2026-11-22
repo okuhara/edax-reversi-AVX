@@ -1093,8 +1093,7 @@ void ui_loop_edax(UI *ui)
 
 				// add positions by expanding positions with no-link
 				} else if (strcmp(book_cmd, "play") == 0) {
-					val_1 = 20; book_param = parse_int(book_param, &val_1); BOUND(val_1, 0, 60, "number of empties");
-					book_play(book, &play->board, val_1);
+					book_play(book);
 
 				// add positions by expanding positions with the leaf being the best move
 				} else if (strcmp(book_cmd, "extend") == 0) {

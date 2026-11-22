@@ -121,7 +121,7 @@ void book_test_pick_count(Book*, Board*, const int, const int);
 void book_enhance(Book*, Board*, const int, const int);
 void book_subtree(Book*, const Board*);
 bool book_reduce(Book*, const Board*, const int, const int);
-void book_play(Book*, const Board*, const int);
+void book_play(Book*);
 
 void book_info(Book*);
 void book_show(Book*, Board*);
