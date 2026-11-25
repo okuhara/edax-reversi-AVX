@@ -21,13 +21,13 @@ See http://www.amy.hi-ho.ne.jp/okuhara/bitboard.htm and http://www.amy.hi-ho.ne.
 
 | System | Executable in `bin/` |
 |---|---|
-| Windows x64 | `wEdax-x86-64.exe` (any CPU), `-v3` (AVX2), `-v4` (AVX-512) |
+| Windows x64 | `wEdax-x86-64.exe` (any CPU), `-v3` (x86-64-v3), `-v4` (x86-64-v4) |
 | Windows x86 / ARM64 | `wEdax-x86.exe`, `wEdax-x86-sse.exe` / `wEdax-arm64.exe` |
-| Linux x64 / x86 | `lEdax-x86-64` (any CPU), `-v3`, `-v4` / `lEdax-x86` |
+| Linux x64 / x86 | `lEdax-x86-64` (any CPU), `-v3` (x86-64-v3), `-v4` (x86-64-v4) / `lEdax-x86` |
 | macOS | `mEdax-arm64` (Apple silicon), `mEdax-x64-modern` (Intel) |
 | Android | `aEdax-arm64-v8a`, `aEdax-armeabi-v7a` |
 
-If you are not sure which CPU features you have, use the version without `-v3`/`-v4`. The ZIP also contains the libedax libraries (`.dll`, `.so`, `.dylib`) for GUIs and tools such as [nikque GUI](https://github.com/Nikque/nikque-gui) and [edax_runner](https://github.com/Nikque/edax_runner).
+`-v3` needs a CPU of the x86-64-v3 level (AVX2, BMI1, BMI2, FMA, LZCNT, MOVBE: Intel Haswell or AMD Zen and later), `-v4` one of the x86-64-v4 level (AVX-512 F, BW, CD, DQ and VL as well: Intel Skylake-SP or Ice Lake, AMD Zen 4 and later). If you are not sure which CPU features you have, use the version without `-v3`/`-v4`. The ZIP also contains the libedax libraries (`.dll`, `.so`, `.dylib`) for GUIs and tools such as [nikque GUI](https://github.com/Nikque/nikque-gui) and [edax_runner](https://github.com/Nikque/edax_runner).
 
 Getting started: [Manual, chapter 2](manual/en/02-quick-start.md).
 

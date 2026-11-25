@@ -85,6 +85,7 @@ static int bench_move_generator(void)
 
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
+	if (t_var < 0.0) t_var = 0.0; // (below 0 by rounding)
 
 	printf("board_get_move_flip:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 	return v;
@@ -132,6 +133,7 @@ static int bench_count_last_flip(void)
 
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
+	if (t_var < 0.0) t_var = 0.0; // (below 0 by rounding)
 
 	printf("count_last_flip:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 	return v;
@@ -177,6 +179,7 @@ static int bench_solve_1(void)
 
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
+	if (t_var < 0.0) t_var = 0.0; // (below 0 by rounding)
 
 	printf("solve_1:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 	return v;
@@ -219,12 +222,13 @@ static int bench_mobility(void)
 		if (t < t_min) t_min = t;
 		if (t > t_max) t_max = t;
 
-		if (options.verbosity >= 2) printf("v = %d\n", v);
+		if (options.verbosity >= 2) printf("v = %llu\n", (unsigned long long) v);
 		if (options.verbosity >= 2) printf("mobility: %s %.1f clicks;\n", move_to_string(x, WHITE, m), t);
 	}
 
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
+	if (t_var < 0.0) t_var = 0.0; // (below 0 by rounding)
 
 	printf("mobility:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 	return v;
@@ -268,12 +272,13 @@ static int bench_stability(void)
 		if (t < t_min) t_min = t;
 		if (t > t_max) t_max = t;
 
-		if (options.verbosity >= 2) printf("v = %d\n", v);
+		if (options.verbosity >= 2) printf("v = %llu\n", (unsigned long long) v);
 		if (options.verbosity >= 2) printf("stability: %s %.1f clicks;\n", move_to_string(x, WHITE, m), t);
 	}
 
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
+	if (t_var < 0.0) t_var = 0.0; // (below 0 by rounding)
 	
 	printf("stability:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 	return v;
