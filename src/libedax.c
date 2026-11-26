@@ -853,7 +853,7 @@ static bool lib_bench_stopped(void)
 	bool stop;
 
 	lock(&lib_bench.lock);
-	stop = lib_bench.stop;
+	stop = ybwc_load(&lib_bench.stop);
 	unlock(&lib_bench.lock);
 	return stop;
 }
@@ -931,7 +931,10 @@ LIBEDAX_API void edax_bench(LibedaxBenchResult *result, int n)
 	lib_bench.stop = false;
 	unlock(&lib_bench.lock);
 
-	lib_obf_speed(&g_ui->play->search, n);
+	Search *const search = &g_ui->play->search;
+	search->cancel_pending = &lib_bench.stop;
+	lib_obf_speed(search, n);
+	search->cancel_pending = NULL;
 
 	lock(&lib_bench.lock);
 	lib_bench.result = NULL;
@@ -983,7 +986,9 @@ static void lib_hint_search_run(Play *play, const bool multipv_depth_max)
 	if (options.play_type == EDAX_TIME_PER_MOVE) search_set_move_time(search, options.time);
 	else search_set_game_time(search, play->time[play->player].left);
 	if (multipv_depth_max) search->options.multipv_depth = 60;
+	search->cancel_pending = &lib_hint.stop;
 	search_run(search);
+	search->cancel_pending = NULL;
 	if (multipv_depth_max) search->options.multipv_depth = MULTIPV_DEPTH;
 }
 
@@ -1066,6 +1071,7 @@ LIBEDAX_API void edax_hint(const int n_hints, LibedaxHintList *hintlist)
 
 	while (n-- > 0 && !lib_hint_stopped()) { // (a stop that came before this search, which clears the stop of the search)
 		lib_hint_search_run(play, n > 0);
+		if (lib_hint_stopped()) break;
 		lib_hint_set_result(hint, search->result);
 		++hint;
 		++(hintlist->n_hints);
@@ -1228,11 +1234,13 @@ static void lib_hint_next(LibedaxHint *hint, const bool multipv_depth_max)
 		}
 	}
 
+	lib_hint_set_running(true);
 	lib_hint_search_run(play, multipv_depth_max);
-
-	lib_hint_set_result(hint, search->result);
-
-	movelist_exclude(&search->movelist, search->result->move);
+	if (!lib_hint_stopped()) {
+		lib_hint_set_result(hint, search->result);
+		movelist_exclude(&search->movelist, search->result->move);
+	}
+	lib_hint_set_running(false);
 }
 
 /**
@@ -1391,7 +1399,7 @@ static Book* lib_book_begin_change(void)
  */
 static void lib_book_fix(Book *book)
 {
-	book_fix(book); // do nothing (or edax is buggy)
+	if (!book_fix(book)) return;
 	book_link(book); // links nodes
 	book_negamax(book); // negamax nodes
 	book_sort(book); // sort moves
@@ -1836,7 +1844,10 @@ LIBEDAX_API void edax_book_subtree(void)
 
 	// subtree an opening book
 	book_subtree(book, &g_ui->play->board); // remove unreachable lines.
-	book_fix(book); // do nothing (or edax is buggy)
+	if (!book_fix(book)) {
+		lib_book_end(book);
+		return;
+	}
 #ifdef BOOK_TEST_SUBTREE_LINK_OLD
 	book_link(book); // links nodes
 #endif
