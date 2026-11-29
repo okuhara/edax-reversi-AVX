@@ -664,7 +664,7 @@ void eval_open(const char* file)
 		build = bswap_int(build);
 	}
 	// Weights : read & unpack them
-	for (ply = 0; ply < EVAL_N_2PLY * 2; ply++) {
+	for (ply = 0; ply < EVAL_N_PLY; ply++) {
 		r = fread(w, sizeof (short), n_w, f);
 		if (r != n_w) fatal_error("Cannot read evaluation weight from %s\n", file);
 		if (ply < EVAL_2PLY_MIN * 2) continue;	// skip ply 0 & 1 on EVAL_WEIGHT_REDUCTION
@@ -941,6 +941,107 @@ void eval_pass(Eval *eval)
 		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] - 2916 + 29403] + 2916;
 	for (i = 42; i < 46; ++i)	// 4
 		eval->feature.us[i] = OPPONENT_FEATURE[eval->feature.us[i] - 3159 + 29484] + 3159;
+}
+
+/**
+ * @brief evaluate a midgame position with the evaluation function.
+ *
+ * @param ply	60 - n_empties
+ * @param eval	Evaluation function.
+ * @return An evaluated score.
+ */
+static int accumlate_eval(int ply, Eval *eval)
+{
+	unsigned short *f = eval->feature.us;
+	const Eval_weight *w;
+	int b0, sum;
+
+	b0 = ply & 1;	// even/odd ply interleaved for aligned VPGATHERDD access (4.5.5)
+	ply >>= 1;
+#ifdef EVAL_WEIGHT_REDUCTION
+	ply -= EVAL_2PLY_MIN;
+	if (ply < 0)
+		ply = 0;
+	if (ply >= EVAL_N_2PLY - EVAL_2PLY_MIN)
+		ply = EVAL_N_2PLY - EVAL_2PLY_MIN - 1;
+#endif
+
+#if defined(__AVX2__) && !defined(__bdver4__) && !defined(__znver1__) && !defined(__znver2__)
+	static const unsigned long long shift_even[2] = { 16, 0 };
+	enum {
+		W_C9 = offsetof(Eval_weight, C9) / 4,
+		W_C10 = offsetof(Eval_weight, C10) / 4,
+		W_S100 = offsetof(Eval_weight, S100) / 4,
+		W_S101 = offsetof(Eval_weight, S101) / 4,
+		W_S8 = offsetof(Eval_weight, S8x4) / 4,
+		W_S7 = offsetof(Eval_weight, S7654) / 4
+	};
+	w = *EVAL_WEIGHT + ply;
+	__m128i SW = _mm_loadl_epi64((__m128i *)(shift_even + b0));	// 16 for even, 0 for odd
+
+   #if defined(__AVX512F__) && (defined(AVX512_PREFER512) || defined(EVAL_GATHER512))
+	// 46 features in 3 x 16-lane gathers (the last 2 lanes unused); integer sums, so the same value as below.
+	__m512i FF = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[0]), _mm512_set_epi32(
+		W_S101, W_S101, W_S101, W_S101, W_S100, W_S100, W_S100, W_S100, W_C10, W_C10, W_C10, W_C10, W_C9, W_C9, W_C9, W_C9));
+	__m512i DD = _mm512_i32gather_epi32(FF, (const int *) w, 4);
+	__m512i SS = _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16);	// select word and sign extend
+
+	FF = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[1]), _mm512_set_epi32(
+		W_S7, W_S7, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8));
+	DD = _mm512_i32gather_epi32(FF, (const int *) w, 4);
+	SS = _mm512_add_epi32(SS, _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16));
+
+	FF = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[2]), _mm512_set1_epi32(W_S7));
+	DD = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, FF, (const int *) w, 4);
+	SS = _mm512_add_epi32(SS, _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16));
+	sum = _mm512_reduce_add_epi32(SS);
+	return sum + w->S0[b0];
+
+  #else
+	__m256i FF = _mm256_add_epi32(_mm256_cvtepu16_epi32(eval->feature.v8[0]),
+		_mm256_set_epi32(W_C10, W_C10, W_C10, W_C10, W_C9, W_C9, W_C9, W_C9));
+	__m256i DD = _mm256_i32gather_epi32((int *) w, FF, 4);
+	__m256i SS = _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16);	// select word and sign extend
+
+	FF = _mm256_add_epi32(_mm256_cvtepu16_epi32(eval->feature.v8[1]),
+		_mm256_set_epi32(W_S101, W_S101, W_S101, W_S101, W_S100, W_S100, W_S100, W_S100));
+	DD = _mm256_i32gather_epi32((int *) w, FF, 4);
+	SS = _mm256_add_epi32(SS, _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16));
+
+	DD = _mm256_i32gather_epi32((int *) w->S8x4, _mm256_cvtepu16_epi32(eval->feature.v8[2]), 4);
+	SS = _mm256_add_epi32(SS, _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16));
+
+	DD = _mm256_i32gather_epi32((int *) w->S7654, _mm256_cvtepu16_epi32(_mm_loadu_si128((__m128i *) &eval->feature.us[30])), 4);
+	SS = _mm256_add_epi32(SS, _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16));
+
+	DD = _mm256_i32gather_epi32((int *) w->S7654, _mm256_cvtepu16_epi32(_mm_loadu_si128((__m128i *) &eval->feature.us[38])), 4);
+	SS = _mm256_add_epi32(SS, _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16));
+	__m128i S = _mm_add_epi32(_mm256_castsi256_si128(SS), _mm256_extracti128_si256(SS, 1));
+
+	__m128i D = _mm_i32gather_epi32((int *) w->S8x4, _mm_cvtepu16_epi32(eval->feature.v8[3]), 4);
+	S = _mm_add_epi32(S, _mm_srai_epi32(_mm_sll_epi32(D, SW), 16));
+		// https://stackoverflow.com/questions/6996764/fastest-way-to-do-horizontal-sse-vector-sum-or-other-reduction
+	S = _mm_add_epi32(S, _mm_unpackhi_epi64(S, S));
+	sum = _mm_cvtsi128_si32(_mm_add_epi32(S, _mm_shufflelo_epi16(S, 0x4e)));
+	w = (Eval_weight *)(w->S0 + b0);
+	return sum + *(w->S8x4[f[28]]) + *(w->S8x4[f[29]]) + *(w->S0);
+  #endif
+
+#else
+	w = (Eval_weight *)((*EVAL_WEIGHT)[ply].S0 + b0);
+	sum = *(w->C9[f[0]]) + *(w->C9[f[1]]) + *(w->C9[f[2]]) + *(w->C9[f[3]])
+	  + *(w->C10[f[4]]) + *(w->C10[f[5]]) + *(w->C10[f[6]]) + *(w->C10[f[7]])
+	  + *(w->S100[f[8]]) + *(w->S100[f[9]]) + *(w->S100[f[10]]) + *(w->S100[f[11]])
+	  + *(w->S101[f[12]]) + *(w->S101[f[13]]) + *(w->S101[f[14]]) + *(w->S101[f[15]])
+	  + *(w->S8x4[f[16]]) + *(w->S8x4[f[17]]) + *(w->S8x4[f[18]]) + *(w->S8x4[f[19]])
+	  + *(w->S8x4[f[20]]) + *(w->S8x4[f[21]]) + *(w->S8x4[f[22]]) + *(w->S8x4[f[23]])
+	  + *(w->S8x4[f[24]]) + *(w->S8x4[f[25]]) + *(w->S8x4[f[26]]) + *(w->S8x4[f[27]])
+	  + *(w->S7654[f[30]]) + *(w->S7654[f[31]]) + *(w->S7654[f[32]]) + *(w->S7654[f[33]])
+	  + *(w->S7654[f[34]]) + *(w->S7654[f[35]]) + *(w->S7654[f[36]]) + *(w->S7654[f[37]])
+	  + *(w->S7654[f[38]]) + *(w->S7654[f[39]]) + *(w->S7654[f[40]]) + *(w->S7654[f[41]])
+	  + *(w->S7654[f[42]]) + *(w->S7654[f[43]]) + *(w->S7654[f[44]]) + *(w->S7654[f[45]]);
+	return sum + *(w->S8x4[f[28]]) + *(w->S8x4[f[29]]) + *(w->S0);
+#endif
 }
 
 /**

@@ -59,9 +59,9 @@ typedef struct Eval_weight {
 /** number of plies */
 #define EVAL_WEIGHT_REDUCTION
 #ifdef EVAL_WEIGHT_REDUCTION
-enum { EVAL_N_2PLY = 54 / 2, EVAL_2PLY_MIN = 1 };	// for 2..53, reduce 4.5MB
+enum { EVAL_N_PLY = 54, EVAL_N_2PLY = 54 / 2, EVAL_2PLY_MIN = 1 };	// for 2..53, reduce 4.5MB
 #else
-enum { EVAL_N_2PLY = 60 / 2, EVAL_2PLY_MIN = 0 };
+enum { EVAL_N_PLY = 61, EVAL_N_2PLY = 62 / 2, EVAL_2PLY_MIN = 0 };
 #endif
 extern Eval_weight (*EVAL_WEIGHT)[EVAL_N_2PLY - EVAL_2PLY_MIN];	// interleaved
 
@@ -74,6 +74,7 @@ void eval_close(void);
 void eval_set(Eval*, const struct Board*);
 void eval_restore(Eval*, const struct Move*);
 void eval_pass(Eval*);
+int accumlate_eval(int, Eval*);
 double eval_sigma(const int, const int, const int);
 double probcut_sigma(const int, const int, const int);
 

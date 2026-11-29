@@ -48,47 +48,31 @@ static void bench_move_generator(void)
 {
 	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
 	char m[4];
-	Board board;
+	Board board0, board;
 	Move move;
-	int i, x;
+	int i, x, x1;
 	volatile int v;
-	const int N_WARMUP = 1000;
 	const int N_REPEAT = 1000000;
-	unsigned long long c, overhead;
+	unsigned long long c;
 	double t, t_mean, t_var, t_min, t_max;
 
+	board_set(&board0, b);
 	v = 0;
-	for (i = 0; i < N_WARMUP; ++i) {
-		v += i;
-	}
-
-	c = -click();
-	for (i = 0; i < N_REPEAT; ++i) {
-		v += i;
-	}
-	c += click();
-	overhead = c;
-
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
 
 	for (x = A1; x < PASS; ++x) {
-		board_set(&board, b);
-		board.player &= ~x_to_bit(x);
-		board.opponent &= ~x_to_bit(x);
-
-		for (i = 0; i < N_WARMUP; ++i) {
-			v += board_get_move_flip(&board, x, &move);
-		}
-
 		c = -click();
 		for (i = 0; i < N_REPEAT; ++i) {
-			v += board_get_move_flip(&board, x, &move);
+			x1 = x ^ (c & 0x3f);	// randomize x
+			board.player = board0.player & ~x_to_bit(x1);
+			board.opponent = board0.opponent & ~x_to_bit(x1);
+			v += board_get_move_flip(&board, x1, &move);
 		}
 		c += click();
 
-		t = ((double)(c - overhead)) / N_REPEAT;
+		t = ((double) c) / N_REPEAT;
 		t_mean += t;
 		t_var += t * t;
 		if (t < t_min) t_min = t;
@@ -112,46 +96,29 @@ static void bench_count_last_flip(void)
 	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
 	char m[4];
 	Board board;
-	int i, x;
+	int i, x, x1;
 	volatile int v;
-	const int N_WARMUP = 1000;
 	const int N_REPEAT = 1000000;
-	unsigned long long c, overhead;
+	unsigned long long c;
 	double t, t_mean, t_var, t_min, t_max;
 
+	board_set(&board, b);
 	v = 0;
-
-	for (i = 0; i < N_WARMUP; ++i) {
-		v += i;
-	}
-
-	c = -click();
-	for (i = 0; i < N_REPEAT; ++i) {
-		v += i;
-	}
-	c += click();
-	overhead = c;
-
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
+	c = click();
 
 	for (x = A1; x < PASS; ++x) {
-		board_set(&board, b);
-		board.player &= ~x_to_bit(x);
-		// board.opponent &= ~x_to_bit(x);
-
-		for (i = 0; i < N_WARMUP; ++i) {
-			v += last_flip(x, board.player & ~i);
-		}
 
 		c = -click();
 		for (i = 0; i < N_REPEAT; ++i) {
-			v += last_flip(x, board.player& ~i);
+			x1 = x ^ (c & 0x3f);	// randomize x
+			v += last_flip(x, board.player & ~x_to_bit(x1));
 		}
 		c += click();
 
-		t = ((double)(c - overhead)) / N_REPEAT;
+		t = ((double) c) / N_REPEAT;
 		t_mean += t;
 		t_var += t * t;
 		if (t < t_min) t_min = t;
@@ -175,47 +142,27 @@ static void bench_solve_1(void)
 	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
 	char m[4];
 	Board board;
-	int i, x;
+	int i, x, x1;
 	volatile int v;
-	const int N_WARMUP = 1000;
 	const int N_REPEAT = 1000000;
-	unsigned long long c, overhead;
+	unsigned long long c;
 	double t, t_mean, t_var, t_min, t_max;
 
 	board_set(&board, b);
 	v = 0;
-
-	for (i = 0; i < N_WARMUP; ++i) {
-		v += i;
-	}
-
-	c = -click();
-	for (i = 0; i < N_REPEAT; ++i) {
-		v += i;
-	}
-	c += click();
-	overhead = c;
-
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
 
 	for (x = A1; x < PASS; ++x) {
-		board_set(&board, b);
-		board.player &= ~x_to_bit(x);
-		board.opponent &= ~x_to_bit(x);
-
-		for (i = 0; i < N_WARMUP; ++i) {
-			v += solve_1(board.player, SCORE_MAX - 1, x);
-		}
-
 		c = -click();
 		for (i = 0; i < N_REPEAT; ++i) {
-			v += solve_1(board.player, SCORE_MAX - 1, x);
+			x1 = x ^ (c & 0x3f);	// randomize x
+			v += solve_1(board.player & ~x_to_bit(x1), SCORE_MAX - 1, x1);
 		}
 		c += click();
 
-		t = ((double)(c - overhead)) / N_REPEAT;
+		t = ((double) c) / N_REPEAT;
 		t_mean += t;
 		t_var += t * t;
 		if (t < t_min) t_min = t;
@@ -238,58 +185,32 @@ static void bench_mobility(void)
 {
 	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
 	char m[4];
-	Board board;
-	int i, x;
+	Board board0, board;
+	int i, x, x1;
 	volatile int v;
-	const int N_WARMUP = 1000;
 	const int N_REPEAT = 1000000;
-	unsigned long long c, overhead;
+	unsigned long long c;
 	double t, t_mean, t_var, t_min, t_max;
 
-	board_set(&board, b);
+	board_set(&board0, b);
 	v = 0;
-	for (i = 0; i < N_WARMUP; ++i) {
-		board.player &= ~i;
-		board.opponent &= ~i;
-		v += i;
-	}
-
-	board_set(&board, b);
-	c = -click();
-	for (i = 0; i < N_REPEAT; ++i) {
-		board.player &= ~i;
-		board.opponent &= ~i;
-		v += i;
-	}
-	c += click();
-	overhead = c;
-
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
 
 	for (x = A1; x < PASS; ++x) {
-		board_set(&board, b);
-
 		v = 0;
-		for (i = 0; i < N_WARMUP; ++i) {
-			board.player &= ~i;
-			board.opponent &= ~i;
-			v += get_mobility(board.player, board.opponent);
-			v -= get_mobility(board.opponent, board.player);
-		}
-
-		board_set(&board, b);
 		c = -click();
 		for (i = 0; i < N_REPEAT; ++i) {
-			board.player &= ~i;
-			board.opponent &= ~i;
+			x1 = x ^ (c & 0x3f);	// randomize x
+			board.player &= ~x_to_bit(x1);
+			board.opponent &= ~x_to_bit(x1);
 			v += get_mobility(board.player, board.opponent);
 			v -= get_mobility(board.opponent, board.player);
 		}
 		c += click();
 
-		t = ((double)(c - overhead)) / N_REPEAT / 2;
+		t = ((double) c) / N_REPEAT / 2;
 		t_mean += t;
 		t_var += t * t;
 		if (t < t_min) t_min = t;
@@ -314,37 +235,25 @@ static void bench_stability(void)
 	char m[4];
 	Board board;
 	V4DI full;
-	int i, x;
+	int i, x0, x;
 	volatile int v;
 	const int N_WARMUP = 1000;
 	const int N_REPEAT = 1000000;
-	unsigned long long c, overhead;
+	unsigned long long c;
 	double t, t_mean, t_var, t_min, t_max;
 
 	board_init(&board);
-
 	v = 0;
 	x = A1;
-	for (i = 0; i < N_WARMUP; ++i) {
-		board.player &= ~x_to_bit(x);
-		board.opponent &= ~x_to_bit(x);
-	}
-
-	board_set(&board, b);
-	c = -click();
-	for (i = 0; i < N_REPEAT; ++i) {
-		board.player &= ~x_to_bit(x);
-		board.opponent &= ~x_to_bit(x);
-	}
-	c += click();
-	overhead = c;
-
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
+	c = click();
 
 	for (x = A1; x < PASS; ++x) {
 		board_set(&board, b);
+		board.player &= ~x_to_bit(c & 0x3f);
+		board.opponent &= ~x_to_bit(c & 0x3f);
 		v = 0;
 		for (i = 0; i < N_WARMUP; ++i) {
 			board.player &= ~x_to_bit(x);
@@ -354,6 +263,8 @@ static void bench_stability(void)
 		}
 
 		board_set(&board, b);
+		board.player &= ~x_to_bit(c & 0x3f);
+		board.opponent &= ~x_to_bit(c & 0x3f);
 		c = -click();
 		for (i = 0; i < N_REPEAT; ++i) {
 			board.player &= ~x_to_bit(x);
@@ -363,7 +274,7 @@ static void bench_stability(void)
 		}
 		c += click();
 
-		t = ((double)(c - overhead)) / N_REPEAT;
+		t = ((double) c) / N_REPEAT;
 		t_mean += t;
 		t_var += t * t;
 		if (t < t_min) t_min = t;
@@ -379,6 +290,54 @@ static void bench_stability(void)
 	printf("stability:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 }
 
+/*
+ * @brief Eval accumulate performance test.
+ */
+static void bench_accumlate_eval(void)
+{
+	Eval eval0;
+	int i, x;
+	volatile int v;
+	const int N_WARMUP = 1000;
+	const int N_REPEAT = 1000000;
+	unsigned long long c;
+	double t, t_mean, t_var, t_min, t_max;
+
+	v = 0;
+	t_mean = t_var = 0.0;
+	t_max = 0;
+	t_min = 1e30;
+	for (i = 0; i < 46; ++i)
+		eval0.feature.us[i] = 0;
+
+	for (x = 0; x < 61; ++x) {
+		v = click() & 0xffff;
+		for (i = 0; i < N_WARMUP; ++i) {
+			eval0.feature.us[v & 0x1f] = v & 0x3f;
+			v ^= accumlate_eval(x, &eval0);
+		}
+
+		c = -click();
+		for (i = 0; i < N_REPEAT; ++i) {
+			eval0.feature.us[v & 0x1f] = v & 0x3f;
+			v ^= accumlate_eval(x, &eval0);
+		}
+		c += click();
+
+		t = ((double) c) / N_REPEAT;
+		t_mean += t;
+		t_var += t * t;
+		if (t < t_min) t_min = t;
+		if (t > t_max) t_max = t;
+
+	}
+
+	t_mean /= x;
+	t_var = t_var / x - (t_mean * t_mean);
+
+	printf("accumlate eval:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
+}
+
 /**
  * @brief perform various performance tests.
  */
@@ -390,6 +349,7 @@ void bench(void)
 	bench_solve_1();
 	bench_mobility();
 	bench_stability();
+	bench_accumlate_eval();
 }
 
 
