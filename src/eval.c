@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <time.h>
+#include <stddef.h>
 
 #if !defined(VECTOR_EVAL_UPDATE) && !defined(hasSSE2) && !defined(__ARM_NEON)
 
@@ -950,7 +951,7 @@ void eval_pass(Eval *eval)
  * @param eval	Evaluation function.
  * @return An evaluated score.
  */
-static int accumlate_eval(int ply, Eval *eval)
+int accumlate_eval(int ply, Eval *eval)
 {
 	unsigned short *f = eval->feature.us;
 	const Eval_weight *w;
@@ -966,46 +967,59 @@ static int accumlate_eval(int ply, Eval *eval)
 		ply = EVAL_N_2PLY - EVAL_2PLY_MIN - 1;
 #endif
 
-#if defined(__AVX2__) && !defined(__bdver4__) && !defined(__znver1__) && !defined(__znver2__)
-	static const unsigned long long shift_even[2] = { 16, 0 };
+#if defined(USE_GATHER) && defined(__AVX2__)
 	enum {
-		W_C9 = offsetof(Eval_weight, C9) / 4,
-		W_C10 = offsetof(Eval_weight, C10) / 4,
-		W_S100 = offsetof(Eval_weight, S100) / 4,
-		W_S101 = offsetof(Eval_weight, S101) / 4,
-		W_S8 = offsetof(Eval_weight, S8x4) / 4,
-		W_S7 = offsetof(Eval_weight, S7654) / 4
+		W_C9 = offsetof(Eval_weight, C9) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2),
+		W_C10 = offsetof(Eval_weight, C10) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2),
+		W_S100 = offsetof(Eval_weight, S100) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2),
+		W_S101 = offsetof(Eval_weight, S101) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2),
+		W_S8 = offsetof(Eval_weight, S8x4) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2),
+		W_S7 = offsetof(Eval_weight, S7654) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2)
 	};
+   #ifdef EVAL_WEIGHT_PACKED
+	static const unsigned long long shift_even[2] = { 16, 0 };
 	w = *EVAL_WEIGHT + ply;
 	__m128i SW = _mm_loadl_epi64((__m128i *)(shift_even + b0));	// 16 for even, 0 for odd
+   #else
+	w = (Eval_weight *)((*EVAL_WEIGHT)[ply].S0 + b0);
+   #endif
 
    #if defined(__AVX512F__) && (defined(AVX512_PREFER512) || defined(EVAL_GATHER512))
 	// 46 features in 3 x 16-lane gathers (the last 2 lanes unused); integer sums, so the same value as below.
-	__m512i FF = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[0]), _mm512_set_epi32(
+	__m512i F0 = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[0]), _mm512_set_epi32(
 		W_S101, W_S101, W_S101, W_S101, W_S100, W_S100, W_S100, W_S100, W_C10, W_C10, W_C10, W_C10, W_C9, W_C9, W_C9, W_C9));
-	__m512i DD = _mm512_i32gather_epi32(FF, (const int *) w, 4);
+	__m512i F1 = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[1]), _mm512_set_epi32(
+		W_S7, W_S7, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8));
+	__m512i F2 = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[2]), _mm512_set1_epi32(W_S7));
+	__m512i DD = _mm512_i32gather_epi32(F0, (const int *) w, 4);
+    #ifdef EVAL_WEIGHT_PACKED
 	__m512i SS = _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16);	// select word and sign extend
 
-	FF = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[1]), _mm512_set_epi32(
-		W_S7, W_S7, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8));
-	DD = _mm512_i32gather_epi32(FF, (const int *) w, 4);
+	DD = _mm512_i32gather_epi32(F1, (const int *) w, 4);
 	SS = _mm512_add_epi32(SS, _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16));
 
-	FF = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[2]), _mm512_set1_epi32(W_S7));
-	DD = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, FF, (const int *) w, 4);
+	DD = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, F2, (const int *) w, 4);
 	SS = _mm512_add_epi32(SS, _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16));
-	sum = _mm512_reduce_add_epi32(SS);
-	return sum + w->S0[b0];
+
+	sum = w->S0[b0];
+
+    #else
+	__m512i SS = _mm512_add_epi32(DD, _mm512_i32gather_epi32(F1, (const int *) w, 4));
+	SS = _mm512_add_epi32(SS, _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, F2, (const int *) w, 4));
+	sum = *(w->S0);
+    #endif
+	return sum + _mm512_reduce_add_epi32(SS);
 
   #else
-	__m256i FF = _mm256_add_epi32(_mm256_cvtepu16_epi32(eval->feature.v8[0]),
+	__m256i F0 = _mm256_add_epi32(_mm256_cvtepu16_epi32(eval->feature.v8[0]),
 		_mm256_set_epi32(W_C10, W_C10, W_C10, W_C10, W_C9, W_C9, W_C9, W_C9));
-	__m256i DD = _mm256_i32gather_epi32((int *) w, FF, 4);
+	__m256i F1 = _mm256_add_epi32(_mm256_cvtepu16_epi32(eval->feature.v8[1]),
+		_mm256_set_epi32(W_S101, W_S101, W_S101, W_S101, W_S100, W_S100, W_S100, W_S100));
+    #ifdef EVAL_WEIGHT_PACKED
+	__m256i DD = _mm256_i32gather_epi32((int *) w, F0, 4);
 	__m256i SS = _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16);	// select word and sign extend
 
-	FF = _mm256_add_epi32(_mm256_cvtepu16_epi32(eval->feature.v8[1]),
-		_mm256_set_epi32(W_S101, W_S101, W_S101, W_S101, W_S100, W_S100, W_S100, W_S100));
-	DD = _mm256_i32gather_epi32((int *) w, FF, 4);
+	DD = _mm256_i32gather_epi32((int *) w, F1, 4);
 	SS = _mm256_add_epi32(SS, _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16));
 
 	DD = _mm256_i32gather_epi32((int *) w->S8x4, _mm256_cvtepu16_epi32(eval->feature.v8[2]), 4);
@@ -1016,14 +1030,31 @@ static int accumlate_eval(int ply, Eval *eval)
 
 	DD = _mm256_i32gather_epi32((int *) w->S7654, _mm256_cvtepu16_epi32(_mm_loadu_si128((__m128i *) &eval->feature.us[38])), 4);
 	SS = _mm256_add_epi32(SS, _mm256_srai_epi32(_mm256_sll_epi32(DD, SW), 16));
-	__m128i S = _mm_add_epi32(_mm256_castsi256_si128(SS), _mm256_extracti128_si256(SS, 1));
 
 	__m128i D = _mm_i32gather_epi32((int *) w->S8x4, _mm_cvtepu16_epi32(eval->feature.v8[3]), 4);
-	S = _mm_add_epi32(S, _mm_srai_epi32(_mm_sll_epi32(D, SW), 16));
+	D = _mm_srai_epi32(_mm_sll_epi32(D, SW), 16);
+
+	w = (Eval_weight *)(w->S0 + b0);
+
+    #else
+	__m256i DD = _mm256_i32gather_epi32((int *) w, F0, 8);
+	__m256i SS = _mm256_add_epi32(DD, _mm256_i32gather_epi32((int *) w, F1, 8));
+
+	DD = _mm256_i32gather_epi32((int *) w->S8x4, _mm256_cvtepu16_epi32(eval->feature.v8[2]), 8);
+	SS = _mm256_add_epi32(SS, DD);
+
+	DD = _mm256_i32gather_epi32((int *) w->S7654, _mm256_cvtepu16_epi32(_mm_loadu_si128((__m128i *) &eval->feature.us[30])), 8);
+	SS = _mm256_add_epi32(SS, DD);
+
+	DD = _mm256_i32gather_epi32((int *) w->S7654, _mm256_cvtepu16_epi32(_mm_loadu_si128((__m128i *) &eval->feature.us[38])), 8);
+	SS = _mm256_add_epi32(SS, DD);
+
+	__m128i D = _mm_i32gather_epi32((int *) w->S8x4, _mm_cvtepu16_epi32(eval->feature.v8[3]), 8);
+    #endif
+	__m128i S = _mm_add_epi32(D, _mm_add_epi32(_mm256_castsi256_si128(SS), _mm256_extracti128_si256(SS, 1)));
 		// https://stackoverflow.com/questions/6996764/fastest-way-to-do-horizontal-sse-vector-sum-or-other-reduction
 	S = _mm_add_epi32(S, _mm_unpackhi_epi64(S, S));
 	sum = _mm_cvtsi128_si32(_mm_add_epi32(S, _mm_shufflelo_epi16(S, 0x4e)));
-	w = (Eval_weight *)(w->S0 + b0);
 	return sum + *(w->S8x4[f[28]]) + *(w->S8x4[f[29]]) + *(w->S0);
   #endif
 

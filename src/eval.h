@@ -46,14 +46,20 @@ struct Move;
 /** unpacked weights */
 // enum { EVAL_N_WEIGHT = 226315 };
 // [0] for even ply, [1] for odd, interleaved for aligned VPGATHERDD access (4.5.5)
+// #define EVAL_WEIGHT_PACKED
+#ifdef EVAL_WEIGHT_PACKED
+#define	EVAL_WEIGHT_ELEMENT	short
+#else
+#define	EVAL_WEIGHT_ELEMENT	int
+#endif
 typedef struct Eval_weight {
-	short	S0[2];
-	short	C9[19683][2];
-	short	C10[59049][2];
-	short	S100[59049][2];
-	short	S101[59049][2];
-	short	S8x4[6561*4][2];
-	short	S7654[2187+729+243+81][2];
+	EVAL_WEIGHT_ELEMENT	S0[2];
+	EVAL_WEIGHT_ELEMENT	C9[19683][2];
+	EVAL_WEIGHT_ELEMENT	C10[59049][2];
+	EVAL_WEIGHT_ELEMENT	S100[59049][2];
+	EVAL_WEIGHT_ELEMENT	S101[59049][2];
+	EVAL_WEIGHT_ELEMENT	S8x4[6561*4][2];
+	EVAL_WEIGHT_ELEMENT	S7654[2187+729+243+81][2];
 } Eval_weight;
 
 /** number of plies */
