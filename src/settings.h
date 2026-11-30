@@ -75,7 +75,7 @@
 
 /** SOLID usage */
 // Node decrease is just 0.1% in this implementation.
-// #define USE_SOLID true
+// #define USE_SOLID
 
 /** transposition cutoff usage. */
 #define USE_TC true
@@ -116,7 +116,7 @@
 #define USE_PREVIOUS_SEARCH true
 
 /** Allow type puning */
-#define USE_TYPE_PUNING true
+#define USE_TYPE_PUNING
 
 /** Hash-n-way. */
 #define HASH_N_WAY 4

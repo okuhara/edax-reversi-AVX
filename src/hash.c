@@ -206,7 +206,7 @@ void hash_free(HashTable *hash_table)
  */
 inline unsigned int writeable_level(HashData *data)
 {
-#if USE_TYPE_PUNING	// HACK
+#ifdef USE_TYPE_PUNING	// HACK
 	return (data->wl.ui);
 #else	// slow but more portable implementation.
 	return (data->wl.c.date << 24) + (data->wl.c.cost << 16) + (data->wl.c.selectivity << 8) + data->wl.c.depth;
