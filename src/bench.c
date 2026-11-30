@@ -284,36 +284,40 @@ static int bench_stability(void)
  */
 static int bench_accumlate_eval(void)
 {
-	Eval eval0;
-	int i, x;
+	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
+	Board board, board0;
+	Eval eval0[64];
+	int i, j, x, x1;
 	volatile int v;
-	const int N_WARMUP = 1000;
-	const int N_REPEAT = 1000000;
-	unsigned long long c;
+	const int N_REPEAT = 10000;
+	unsigned long long c, xb;
 	double t, t_mean, t_var, t_min, t_max;
 
-	v = 0;
+	board_set(&board0, b);
+	v = click();
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
-	for (i = 0; i < 46; ++i)
-		eval0.feature.us[i] = 0;
+
+	for (x = A1; x < PASS; ++x) {
+		x1 = x ^ (v & 0x3f);	// randomize x
+		xb = x_to_bit(x1);
+		board.player = board0.player & ~xb;
+		board.opponent = board0.opponent & ~xb;
+		eval_set(eval0 + x, &board);
+	}
 
 	for (x = 0; x < 61; ++x) {
-		v = click() & 0xffff;
-		for (i = 0; i < N_WARMUP; ++i) {
-			eval0.feature.us[v & 0x1f] = v & 0x3f;
-			v ^= accumlate_eval(x, &eval0);
-		}
-
 		c = -click();
+		v = c & 0xffff;
 		for (i = 0; i < N_REPEAT; ++i) {
-			eval0.feature.us[v & 0x1f] = v & 0x3f;
-			v ^= accumlate_eval(x, &eval0);
+			eval0[v & 0x3f].feature.us[((v & 0xff) * 46) >> 8] = 0;
+			for (j = 0; j < 64; ++j)
+				v ^= accumlate_eval(x, eval0 + j);
 		}
 		c += click();
 
-		t = ((double) c) / N_REPEAT;
+		t = ((double) c) / (64 * N_REPEAT);
 		t_mean += t;
 		t_var += t * t;
 		if (t < t_min) t_min = t;
