@@ -8,12 +8,12 @@
  * evolution of the search engine. Here is a summary of the commands:
  *
  * Options:
- * Options must be entered in the form '[set] <option> [=] <value>', with [set] and\n[=] being optional.
+ * Options must be entered in the form '[set] <option> [=] <value>', with [set] and [=] being optional.
  *   -verbose [n]          set Edax verbosity (default 1).
- *   -noise [n]            start displaying Edax search result from this depth\n  (default 0).
- *   -width [n]            display edax search results using <width> characters\n  (default 80).
+ *   -noise [n]            start displaying Edax search result from this depth (default 0).
+ *   -width [n]            display edax search results using <width> characters (default 80).
  *   -hash-table-size [n]  set hashtable size (default 21 bits).
- *   -n-tasks [n]          control the number of parallel threads used in searching\n  (default: the number of logical CPUs).
+ *   -n-tasks [n]          control the number of parallel threads used in searching (default: the number of logical CPUs).
  *   -l|level [n]          search using limited depth (default 21).
  *   -t|game-time <time>   search using limited time per game.
  *   -move-time <time>     search using limited time per move.
@@ -84,11 +84,11 @@
  *   -solve <file> [hard-file]   Solve problems from an OBF file.
  *   -script-to-obf [file]Convert a script to an obf file.
  *   -wtest [file]        check the theoric scores of a wthor base file.
- *   -count games [d]     compute the number of moves from the current position up\n  to depth [d].
+ *   -count games [d]     compute the number of moves from the current position up to depth [d].
  *   -perft [d]           same as above, but without hash table.
- *   -estimate [d] [n]    estimate the number of moves from the current position up\n  to depth [d].
- *   -count positions [d] compute the number of positions from the current position\n  up to depth [d].
- *   -count shapes [d]    compute the number of shapes from the current position up\n  to depth [d].
+ *   -estimate [d] [n]    estimate the number of moves from the current position up to depth [d].
+ *   -count positions [d] compute the number of positions from the current position up to depth [d].
+ *   -count shapes [d]    compute the number of shapes from the current position up to depth [d].
  *
  *
  * @date 1998 - 2026
@@ -176,12 +176,12 @@ void ui_free_edax(UI *ui)
 void help_options(void)
 {
 	printf("Options:\n"
-		"Options must be entered in the form '[set] <option> [=] <value>', with [set] and\n[=] being optional.\n"
+		"Options must be entered in the form '[set] <option> [=] <value>', with [set] and [=] being optional.\n"
 		"  verbose [n]          set Edax verbosity (default 1).\n"
-		"  noise [n]            start displaying Edax search result from this depth\n  (default 0).\n"
-		"  width [n]            display edax search results using <width> characters\n  (default 80).\n"
+		"  noise [n]            start displaying Edax search result from this depth (default 0).\n"
+		"  width [n]            display edax search results using <width> characters (default 80).\n"
 		"  hash-table-size [n]  set hashtable size (default 21 bits).\n"
-		"  n-tasks [n]          control the number of parallel threads used in searching\n  (default: the number of logical CPUs).\n"
+		"  n-tasks [n]          control the number of parallel threads used in searching (default: the number of logical CPUs).\n"
 		"  l|level [n]          search using limited depth (default 21).\n"
 		"  t|game-time <time>   search using limited time per game.\n"
 		"  move-time <time>     search using limited time per move.\n"
@@ -247,11 +247,15 @@ void help_book(void)
 		"  deviate <n1> <n2>   add positions by deviating with a relative error <n1> and an absolute error <n2>.\n"
 		"  deviate2 <n1> <n2>  add positions with a per-move loss limit <n1> and a cumulative loss limit for both players <n2>; skip solved leaves.\n"
 		"  deviate3 <n1> <n2>  same loss limits as deviate2, including solved leaves.\n"
-		"  deviate.. <n1> <n2> export <file> [leaf|ends|all]  write the lines that deviate, deviate2 or deviate3 walks to a text file, without adding positions: the\n  positions whose leaf it would expand (leaf, default), the ends of its lines\n  (ends), or every position of its lines (all).\n"
+		"  deviate.. <n1> <n2> export <file> [leaf|ends|all]  write the lines that deviate, deviate2 or deviate3 walks to a text file, without adding positions: the positions whose leaf it would expand (leaf, default), the ends of its lines (ends), or every position of its lines (all).\n"
 		"  enhance <n1> <n2>   add positions by improving score accuracy with a midgame error <n1> and an endcut error <n2>.\n"
-		"  fill [n] [n1 n2]    add positions between existing positions exactly <n> moves apart (default 1); with <n1> <n2>, only from the positions that deviate3\n  <n1> <n2> walks.\n"
-		"  fill2 [n] [n1 n2]   same as fill (default 2), only through the leaf (best move not in the book yet) of a position; with <n1> <n2>, only from the leaves\n  that deviate3 <n1> <n2> would expand.\n"
-		"  leaf recalculate <n1> <n2>  search again the leaves that deviate <n1> <n2> would expand (leaf recalculate2: deviate2; 3, 4: the leaves of all the positions\n  of the walk of deviate, deviate2).\n"
+		"  fill [n] [n1 n2]    add positions between existing positions exactly <n> moves apart (default 1); with <n1> <n2>, only from the positions that deviate3 <n1> <n2> walks.\n"
+		"  fill2 [n] [n1 n2]   same as fill (default 2), only through the leaf (best move not in the book yet) of a position; with <n1> <n2>, only from the leaves that deviate3 <n1> <n2> would expand.\n"
+		"  play [n]            expand the positions without link to the depth of the book; with <n>, only those from the current position, then play on from them while a position has <n> empty squares or more.\n"
+		"  exhaust             add every move from the current position to the depth of the book (the number of positions grows very fast with the depth).\n"
+		"  extract [draw] <file> write the lines of the best moves (the draws) to a game file; extract all <file>: all the lines of the book. The games of the file are kept.\n"
+		"  extend              from the current position, expand the leaves that no link is better than (as good as the best link, or no link), until none is left.\n");
+	printf(	"  leaf recalculate <n1> <n2>  search again the leaves that deviate <n1> <n2> would expand (leaf recalculate2: deviate2; 3, 4: the leaves of all the positions of the walk of deviate, deviate2).\n"
 		"  leaf expand [n1 n2] expand the leaves better than every link of their position; with <n1> <n2>, only in the walk of deviate3 <n1> <n2>.\n"
 		"  prune               remove unreachable positions.\n"
 		"  subtree             only keep positions from the current position.\n"
@@ -264,6 +268,20 @@ void help_book(void)
 		"  findline id=<n> target=<position> ... the lines from the current position to a position, through book positions only.\n"
 		"  reducecount id=<n> x=<n1> y=<n2>  the positions that reduce <n1> <n2> would keep and remove.\n"
 		"  (these six commands run beside the others and only read the book; \"stop id=<n>\" stops one of them.)\n");
+}
+
+/**
+ * @brief print base's help.
+ */
+void help_base(void)
+{
+	printf("\nGame DataBase :\n"
+		"  convert [file_in] [file_out]     convert between different format; the games are added to those of <file_out>.\n"
+		"  unique [file_in] [file_out]      remove doublons in the base; the games are added to those of <file_out>.\n"
+		"  check [file_in] [n]              check error in the last <n> moves.\n"
+		"  correct [file_in] [n]            correct error in the last <n> moves.\n"
+		"  complete [file_in]               complete a database by playing the last missing moves.\n"
+		"  problem [file_in] [n] [file_out] build a set of problems from a game database with <n> empties.\n");
 }
 
 /**
@@ -285,20 +303,6 @@ void help_test(void)
 }
 
 /**
- * @brief print base's help.
- */
-void help_base(void)
-{
-	printf("\nGame DataBase :\n"
-		"  convert [file_in] [file_out]     convert between different format.\n"
-		"  unique [file_in] [file_out]      remove doublons in the base.\n"
-		"  check [file_in] [n]              check error in the last <n> moves.\n"
-		"  correct [file_in] [n]            correct error in the last <n> moves.\n"
-		"  complete [file_in]               complete a database by playing the last missing moves.\n"
-		"  problem [file_in] [n] [file_out] build a set of problems from a game database with <n> empties.\n");
-}
-
-/**
  * @brief The hint of the warning of an unknown command that is the name of a book command ("leaf expand 30 30"
  * for "book leaf expand 30 30"). The names of top-level commands, of options and of base commands are left out.
  * @param cmd Command (small letters).
@@ -310,7 +314,7 @@ static char* book_command_hint(const char *cmd, const char *param)
 	static const char *const names[] = {
 		"store", "on", "off", "randomness", "import", "export", "merge", "fix", "negamax", "prune", "subtree", "reduce",
 		"show", "stats", "add", "learn", "extract", "deviate", "deviate2", "deviate3", "leaf", "pick-count", "enhance",
-		"fill", "fill2", "deepen", "feed-hash", "moveinfo", "missing", "levels", "bestlines", "findline", "reducecount"
+		"fill", "fill2", "extend", "exhaust", "deepen", "feed-hash", "moveinfo", "missing", "levels", "bestlines", "findline", "reducecount"
 	};
 	const char *space = (param && *param) ? " " : "";
 	char *s;
@@ -582,7 +586,7 @@ void ui_loop_edax(UI *ui)
 				}
 
 			// direct symmetry...
-			} else if (strcmp(cmd, "symmetry") == 0) {
+			} else if (strcmp(cmd, "symetry") == 0 || strcmp(cmd, "symmetry") == 0) { // (symmetry: the word of Edax 4.5.6 and 4.7)
 				int sym = string_to_int(param, 1);
 				if (sym < 0 || sym >= 16) {
 					warn("symmetry parameter should be a number between 0 and 15\n");
@@ -1003,19 +1007,29 @@ void ui_loop_edax(UI *ui)
 
 				// extract pv to a game database
 				} else if (strcmp(book_cmd, "extract") == 0) {
-					Base base;
-					bool draw_only;
+					char word[FILENAME_MAX + 1];
+					bool all = false;
+
+					// "book extract <file>" and "book extract draw <file>": the skeleton; "book extract all <file>": every line
 					book_param = parse_word(book_param, book_file, FILENAME_MAX);
-					draw_only = !strcmp(book_file, "draw");
-					if (draw_only) parse_word(book_param, book_file, FILENAME_MAX);
-					base_init(&base);
-					if (draw_only) {
-						book_extract_skeleton(book, &base);
-					} else {
-						book_extract_all(book, &base);
+					parse_word(book_param, word, FILENAME_MAX);
+					if (*word && (strcmp(book_file, "all") == 0 || strcmp(book_file, "draw") == 0)) {
+						all = (strcmp(book_file, "all") == 0);
+						strcpy(book_file, word);
 					}
-					base_save(&base, book_file, false);
-					base_free(&base);
+					if (*book_file == '\0') {
+						warn("book extract: the name of the file is missing\n");
+					} else if (all) {
+						book_extract_all(book, book_file);
+					} else {
+						Base base;
+
+						base_init(&base);
+						book_extract_skeleton(book, &base);
+						if (book->failed) warn("book extract: the lines could not all be held in memory: %s is left as it is\n", book_file);
+						else if (!base_save(&base, book_file)) warn("book extract: the games were not saved to %s\n", book_file);
+						base_free(&base);
+					}
 
 				// add position using the "deviate algorithm"
 				} else if (strcmp(book_cmd, "deviate") == 0) {
@@ -1091,10 +1105,29 @@ void ui_loop_edax(UI *ui)
 						book_fill(book, val_1);
 					}
 
+				// add positions by expanding the leaves that no link is better than, from the current position
+				} else if (strcmp(book_cmd, "extend") == 0) {
+					book_extend(book, &play->board);
+
+				// add every move from the current position to the depth of the book
+				} else if (strcmp(book_cmd, "exhaust") == 0) {
+					char word[32];
+					parse_word(book_param, word, sizeof word - 1);
+					if (*word) warn("book exhaust takes no parameter; nothing is done\n");
+					else book_exhaust(book, &play->board);
+
 				// add positions by expanding positions with no-link
 				} else if (strcmp(book_cmd, "play") == 0) {
-					val_1 = 20; book_param = parse_int(book_param, &val_1); BOUND(val_1, 0, 60, "number of empties");
-					book_play(book, &play->board, val_1);
+					char word[32];
+					parse_word(book_param, word, sizeof word - 1);
+					if (*word == '\0') { // the whole book, to its depth
+						book_play(book);
+					} else if (starts_with_number(word)) { // from the current position, to n empty squares
+						val_1 = string_to_int(word, 20); BOUND(val_1, 0, 60, "number of empties");
+						book_play_to(book, &play->board, val_1);
+					} else {
+						warn("book play: %s is not a number of empty squares; nothing is done\n", word);
+					}
 
 				// add positions by expanding positions with the leaf being the best move
 				} else if (strcmp(book_cmd, "extend") == 0) {
@@ -1172,30 +1205,25 @@ void ui_loop_edax(UI *ui)
 
 				// terminate unfinished base
 				} else if (strcmp(base_cmd, "complete") == 0) {
-					if (base_load(&base, base_file)) { // a file which was not loaded (or not completely) is kept as it is
-						base_param = parse_word(base_param, base_file, FILENAME_MAX);
-						base_complete(&base, &play->search, options.level);
-						base_save(&base, base_file, false);
-					}
+					base_complete_file(base_file, &play->search);
 
 				// convert a base to another format
 				} else if (strcmp(base_cmd, "convert") == 0) {
-					base_load(&base, base_file);
-					base_param = parse_word(base_param, base_file, FILENAME_MAX);
-					base_save(&base, base_file, false);
+					char to_file[FILENAME_MAX + 1];
+					base_param = parse_word(base_param, to_file, FILENAME_MAX);
+					base_add_file(base_file, to_file, false); // (after the games that the output holds)
 
-				// convert & append a base to another file
+				// add the games of a base to another one (base append of Edax 4.7)
 				} else if (strcmp(base_cmd, "append") == 0) {
-					base_load(&base, base_file);
-					base_param = parse_word(base_param, base_file, FILENAME_MAX);
-					base_save(&base, base_file, true);
+					char to_file[FILENAME_MAX + 1];
+					base_param = parse_word(base_param, to_file, FILENAME_MAX);
+					base_add_file(base_file, to_file, false);
 
 				// make a base unique by removing identical games
 				} else if (strcmp(base_cmd, "unique") == 0) {
-					base_load(&base, base_file);
-					base_param = parse_word(base_param, base_file, FILENAME_MAX);
-					base_unique(&base);
-					base_save(&base, base_file, false);
+					char to_file[FILENAME_MAX + 1];
+					base_param = parse_word(base_param, to_file, FILENAME_MAX);
+					base_add_file(base_file, to_file, true);
 
 				// compare two game bases
 				} else if (strcmp(base_cmd, "compare") == 0) {

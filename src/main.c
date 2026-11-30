@@ -184,8 +184,8 @@ int main(int argc, char **argv)
 		search_init(&search);
 		base_init(&base);
 		base_load(&base, base_in);
-		base_complete(&base, &search, options.level);
-		base_save(&base, base_out, false);
+		base_complete(&base, &search);
+		base_save(&base, base_out);
 		base_free(&base);
 		search_free(&search);
 

@@ -174,15 +174,16 @@ f5f4e3
 
 **途中から続ける**（v4.5.5-nikque.29 から）：
 
-`.store` に保存するたびに、`<book のファイル名>.learn` という小さなテキストファイルも書きます。中身は次のとおりです。
+`.store` に保存する前と後に、`<book のファイル名>.learn` という小さなテキストファイルも書きます。中身は次のとおりです。
 
 - 棋譜のファイルの何行目まで学習したか
 - 学習した行の中身の確認用の値
 - そのときの book の局面の数・level・深さ
+- 保存している間だけ：保存が終わったときの、同じ値
 
 途中で止まったとき（Edax を閉じた、PC が止まった など）は、次のように続けます。
 
-1. `.store` か、終了のときに保存された book を、`book load` で読みます。
+1. `.store` か、終了のときに保存された book を、`book load` で読みます。最初の保存より前に止まって `.store` がなければ、学習を始めたときの book を読みます。
 2. **同じ棋譜のファイルで**、`book learn` をもう一度実行します。学習済みの行は飛ばして、残りの行だけを打って学習します。
 
 ```
@@ -194,6 +195,8 @@ Book learn: the first 120 lines of learn.txt (118 games) were learned by a run t
   - 今の book が `.learn` の記録と違う（局面の数・level・深さが違う）とき
   - 棋譜のファイルの最初の行が、記録と違うとき
 - 棋譜のファイルの後ろに行を足したときは、続きから学習できます。
+- 保存の途中や直後に止まっても続けられます。読んだ book が保存の前のものか後のものかを見分けて、その book にない行から学習します。
+- v4.5.5-nikque.29〜32 では、`.store` の保存と `.learn` の書き出しの間に止まると続けられず、ファイルの初めから学習していました。これらの版が書いた `.learn` からも続けられます。
 - 設定 `book-store-auto-save = off`（`.store` を保存しない）では、`.learn` も書きません。
 - v4.5.5-nikque.28 までの版には、`.learn` がありませんでした。もう一度実行すると、全部の行を初めから打ち直していました（`book-randomness` があると、前とは別の対局になります）。
 
@@ -370,10 +373,23 @@ v4.5.5-nikque.26 までは、長すぎるファイル名を、何も表示せず
 | `book fill2 n` | `book fill n` と同じだが、埋め始めの局面からの 1 手目は **Leaf の手だけ**。「Leaf の先の局面が book になく、その次の局面は book にある」所を埋める（n = 2 のとき）。数を省くと 2 | `.fill2` |
 | `book leaf expand` | **Leaf の評価値が、その局面のどの Link よりも大きい局面**（最善の手が、まだ book の外にある局面）の Leaf を広げる。広げると、次の Leaf がまた Link より良くなることがあるので、そういう局面がなくなるまで繰り返す。Link のない局面は対象にならない | `.lexp` |
 | `book play` | Link を 1 つも持たない局面（手順の先端）の Leaf を広げる。これを、そういう局面が book の深さの範囲からなくなるまで繰り返す。つまり、**どの手順も、最善の手で book の深さまで伸ばす** | `.play` |
+| `book play n` | 今の盤の局面から Link でたどれる、book の深さの範囲の Link のない局面から始める。そこから Leaf を 1 手ずつ伸ばす。空きが n 以上の局面を広げるので、最後に足す局面の空きは n − 1 になる。Link のある局面に合流した手順は、そこで終わる | `.play` |
+| `book extend` | 今の盤の局面から Link でたどれる範囲で、**Leaf の評価値がどの Link にも劣らない局面**の Leaf を広げる。同点の局面と、Link のない局面も対象。そういう局面がなくなるまで繰り返す | `.ext` |
+| `book exhaust` | 今の盤の局面から book の深さまで、**すべての合法手**（パスを含む）を足す。局面の数は深さとともに急に増える | `.exh` |
 
 コマンドの由来と注意：
 
 - `book enhance`・`book fill`・`book play` は、元の Edax からあるコマンドです。
+- `book extend`・`book exhaust`・`book play n` は、Edax 4.7 のコマンドを取り入れたものです（v4.5.5-nikque.33 から）。
+  - Edax 4.7 の数なしの `book play` は、今の盤の局面から空き 20 まで伸ばします。この版では、その動作は `book play 20` です。数なしの `book play` は、今までどおり book 全体が対象です。
+  - `book play n` の n が book の深さより先のとき、その先の局面は `book prune` で消えます。
+  - `book exhaust` は、先に `book depth` で深さを小さくしてから使います。
+    - 初期局面から深さ 7 で約 1.3 万局面です。深さが 1 増えるごとに数倍になります。
+    - 足す局面を全部集めてから探索します。集めている間は保存しません。メモリが足りなければ、book を変えずに終わります。
+- `book play` は、v4.5.5-nikque.33 から `book-expand-tasks` に従って同時に広げます。
+  - それより前の版では、設定にかかわらず 1 つずつでした。
+  - 2 以上のときは、`book deviate` と同じく、実行ごとに book が少し変わります（7.6）。
+  - 初期局面からたどれない局面の評価値も、前の版と違うことがあります。
 - `book fill2`・`book leaf expand` は、この修正版で足したコマンドです（v4.5.5-nikque.14 から）。
 - `book fill` も、同じ版で中身を変えました（`book fill 1` を除く）。
 - どれも、大きな book での使用実績は `book deviate` 系列ほどありません。まず小さい book で、何が起きるかを見てから使ってください。
@@ -465,12 +481,16 @@ Book play...1/153 done: 1 positions, 1 links
 | 設定 | 配布版の値 | 意味 |
 |---|---|---|
 | `book-save-interval` | 360（分） | 展開の途中で、この時間ごとに保存する。`0` は、時間では保存しない |
-| `book-deviate-save-rounds` | 1 | `book deviate` 系列で、局面や Link が増えた周を、この数だけ終えるごとに保存する。`0` は、コマンドが終わったときだけ |
+| `book-deviate-save-rounds` | 1 | `book deviate` 系列で、局面や Link が増えた周を、この数だけ終えるごとに保存する。`0` は、コマンドが終わったときだけ。`book enhance` も従う（v4.5.5-nikque.33 から） |
 
 - 保存先は、`<book のファイル名>.dev2` など（[6.6](06-book-basics.md)の表）です。`book.dat` そのものは、コマンドの途中では書き換えられません。
 - 大きな book では、1 回の保存に時間とディスクの空きが要ります（[9 章](09-large-books.md)）。
   - 周が短いのに毎周保存すると、保存ばかりしていることになります。そのときは `book-deviate-save-rounds` を大きくします（例：10）。
   - 逆に、1 周が何時間もかかるなら、`book-save-interval` を短くします。
+- `book play`・`book play n`・`book extend`・`book exhaust` は、`book-save-interval` の時間ごとと、終わったときに保存します。
+  - `book-deviate-save-rounds` は使いません。
+  - `book-save-interval = 0` では、終わったときだけです。
+  - `book play` は、v4.5.5-nikque.32 までは毎周保存していました。
 - **`0` と `0` の組み合わせ（どちらの保存もしない）では、コマンドが終わるまで何も保存されません。** 途中で止まると、全部を失います。
 
 **止め方**：book のコマンドは、途中で中断する入力を受け付けません。
@@ -492,7 +512,10 @@ Book play...1/153 done: 1 positions, 1 links
 
 同じコマンドで続けたときに、済んだ所をもう一度探索するかどうかは、コマンドによって違います。
 
-- `book deviate` 系列・`book enhance`・`book leaf expand`・`book fill`・`book fill2`・`book play`・`book add`：済んだ所は探索し直しません。
+- `book play n`：手順の先端を `<book のファイル名>.play-to` に記録します。
+  - 途中経過の book（`.play`）を読み、同じ盤の局面で同じ n を実行すると、続きから進みます。
+  - 続ける前に、このファイルを消したり移したりしないでください。book の深さより先の続きが分からなくなります。
+- `book deviate` 系列・`book enhance`・`book leaf expand`・`book fill`・`book fill2`・`book play`・`book extend`・`book exhaust`・`book add`：済んだ所は探索し直しません。
   - 広げた手や足した局面が、book に残っているからです。
   - たどり直す手間だけかかります。
 - `book correct`・`book leaf recalculate` 系列（v4.5.5-nikque.29 から。[8.6](08-book-maintenance.md)・[8.7](08-book-maintenance.md)）：
@@ -595,5 +618,8 @@ Book play...1/153 done: 1 positions, 1 links
 | `book fill2 n` ［X Y］ | Leaf の先の欠けを埋める |
 | `book leaf expand` ［X Y］ | どの Link よりも良い Leaf を広げる |
 | `book play` | Link のない局面を 1 手ずつ広げる |
+| `book play n` | 今の局面から、Link のない局面の手順を空き n まで伸ばす |
+| `book extend` | 今の局面から、どの Link にも劣らない Leaf を広げる |
+| `book exhaust` | 今の局面から book の深さまで、すべての手を足す |
 
 次：[8. book の保守](08-book-maintenance.md)
