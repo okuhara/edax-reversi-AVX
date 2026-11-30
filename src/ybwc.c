@@ -73,6 +73,7 @@ void node_init(Node* node, Search *search, const int alpha, const int beta, cons
 	// node->height = search->height;
 	node->move = NULL;
 	// node->pv_node = false;
+	node->ESC_done = false;
 	node->bestmove = NOMOVE;
 	node->bestscore = -SCORE_INF;
 	node->n_moves_todo = n_moves;

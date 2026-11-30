@@ -349,7 +349,7 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 		eval_score = search_eval_0(search);
 		if (options.corr) eval_score += corr_get(search);
 		eval_error = ft * 0.5 * (eval_sigma(search->eval.n_empties, depth, 0) + eval_sigma(search->eval.n_empties, depth, probcut_depth)) + RCD;
-	
+
 		// try a probable upper cut first
 		eval_beta = beta - eval_error;
 		probcut_beta = beta + probcut_error;
@@ -652,7 +652,7 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
 
 	// stability cutoff
-	if (USE_SC && alpha >= NWS_STABILITY_THRESHOLD[search->eval.n_empties])
+	if (USE_SC && alpha >= NWS_STABILITY_THRESHOLD[search->eval.n_empties] && !parent->ESC_done)
 		if (search_SC_NWS(search, alpha, &score)) return score;
 
 	// transposition prefetch
