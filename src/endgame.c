@@ -697,7 +697,8 @@ int NWS_endgame(Search *search, const int alpha)
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
 
 	// stability cutoff
-	if (search_SC_NWS(search, alpha, &score)) return score;
+	if (USE_SC && alpha >= NWS_STABILITY_THRESHOLD[search->eval.n_empties])
+		if (search_SC_NWS(search, alpha, &score)) return score;
 
 	// transposition prefetch
 	hash_code = board_get_hash_code(&search->board);
