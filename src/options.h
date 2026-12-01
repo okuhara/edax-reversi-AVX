@@ -114,8 +114,8 @@ typedef struct {
 	double time_ext_max;                  /**< longest stretch of the time of a move (x its time) */
 	double time_ext_h;                    /**< part of the estimated next iteration that must fit to start it */
 	bool time_stop_master;                /**< a split search compares the time with the times of the master, not with its own copy (the default; false: as up to nikque.32) */
-	int sort_eval_shift[3];               /**< move sorting: right shift of the eval weight for sort depths 0, 1-2, 3+ (default 2,1,0) */
-	int sort_min_depth;                   /**< move sorting: lowest depth of the sorting with an evaluation (0 = the table) */
+	int sort_eval_shift[3];               /**< move sorting: right shift of the eval weight for sort depths 0, 1-2, 3+ (1,0,0; an exact search to the end: 2,1,0) */
+	int sort_min_depth;                   /**< move sorting: lowest depth of the sorting with an evaluation (7; 0 = the table, as an exact search to the end) */
 	bool split_probe;                     /**< split the nodes of probcut searches between threads (true as before) */
 	double pc_r;                          /**< probcut: factor of all the margins */
 	double pc_slope;                      /**< probcut: slope of the score of a search to the end against its probe (1: none) */

@@ -12,6 +12,7 @@
  *
  * @date 1998 - 2026
  * @author Richard Delorme
+ * @author Nikque
  * @version 4.5
  */
 
