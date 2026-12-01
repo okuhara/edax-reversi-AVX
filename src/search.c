@@ -646,6 +646,7 @@ void search_free(Search *search)
  */
 void search_setup(Search *search)
 {
+	int i, x, prev;
 	static const unsigned char presorted_x[] = {
 		A1, A8, H1, H8,                    /* Corner */
 		C4, C5, D3, D6, E3, E6, F4, F5,    /* E */
@@ -660,7 +661,6 @@ void search_setup(Search *search)
 	};
 	const Board *board = &search->board;
 	unsigned long long occupied = board->player | board->opponent;
-	int i, x, prev;
 
 	search->eval.n_empties = 0;
 	search->eval.parity = 0;
@@ -1745,6 +1745,7 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 			if (*score > alpha) {
 				CUTOFF_STATS(++statistics.n_esc_high_cutoff;)
 				cutoff = true;
+				break;
 			}
 		}
 
@@ -1753,23 +1754,22 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 			if (*score > alpha) {
 				CUTOFF_STATS(++statistics.n_etc_high_cutoff;)
 				cutoff = true;
+				break;
 			}
-		}
-
-		if (cutoff) {
-			hash_data.data.wl.c.depth = depth;
-			hash_data.data.wl.c.selectivity = selectivity;
-			hash_data.data.wl.c.cost = 0;
-			hash_data.data.move[0] = move->x;
-			hash_data.alpha = alpha;
-			hash_data.beta = beta;
-			hash_data.score = *score;
-			hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
-			return true;
 		}
 	}
 
-	return false;
+	if (cutoff) {
+		hash_data.data.wl.c.depth = depth;
+		hash_data.data.wl.c.selectivity = selectivity;
+		hash_data.data.wl.c.cost = 0;
+		hash_data.data.move[0] = move->x;
+		hash_data.alpha = alpha;
+		hash_data.beta = beta;
+		hash_data.score = *score;
+		hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
+	}
+	return cutoff;
 }
 
 /**
