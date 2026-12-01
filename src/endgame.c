@@ -421,7 +421,6 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	vBoard board0, hashboard;
 	int ofssolid = 0;
 	unsigned int parity0;
-	V4DI full0;
 
 	assert(SCORE_MIN <= alpha && alpha <= SCORE_MAX);
 	assert(0 <= search->eval.n_empties && search->eval.n_empties <= DEPTH_TO_SHALLOW_SEARCH);
@@ -470,8 +469,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	if (search->eval.n_empties == 5) {	// transfer to search_solve_n, no longer uses n_empties, parity and uses incremental update_full_lines (53%)
 		bool use_sc4 = USE_SC && alpha < -NWS_STABILITY_THRESHOLD[4];
 		if (use_sc4)
-			get_full_lines_on_demand(&search->eval.full_lines, search->board.player | search->board.opponent);	// update in search_SC_NWS_4
-		full0 = search->eval.full_lines;
+			get_full_lines_on_demand(&search->eval.full_lines, search->board.player | search->board.opponent);
 		do {
 			moves ^= prioritymoves;
 			x = NOMOVE;
@@ -500,8 +498,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 #endif
 				}
 				search->empties[prev].next = x;	// restore
-				search->eval.full_lines = full0;
-
+\
 				if (score > bestscore) {
 					bestscore = score;
 					if (bestscore > alpha)	// (49%)
@@ -511,7 +508,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 		} while ((prioritymoves = NEXT_MOVE_CLASS(moves, oddmoves)));	// (38%)
 
 	} else {
-		full0 = search->eval.full_lines;
+		V4DI full0 = search->eval.full_lines;
 		--search->eval.n_empties;	// for next depth
 		do {
 			moves ^= prioritymoves;
