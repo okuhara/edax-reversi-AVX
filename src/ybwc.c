@@ -72,7 +72,7 @@ void node_init(Node* node, Search *search, const int alpha, const int beta, cons
 	node->depth = depth;
 	// node->height = search->height;
 	node->move = NULL;
-	// node->pv_node = false;
+	node->pv_node = false;
 	node->ESC_done = false;
 	node->bestmove = NOMOVE;
 	node->bestscore = -SCORE_INF;
@@ -82,9 +82,9 @@ void node_init(Node* node, Search *search, const int alpha, const int beta, cons
 	node->search = search;
 	for (i = 0; i < SPLIT_MAX_SLAVES; ++i) node->slave[i] = NULL;
 	node->n_slave = 0;
-	node->stop_point = false;
 	node->is_waiting = false;
 	node->is_helping = false;
+	node->stop_point = false;
 }
 
 /**

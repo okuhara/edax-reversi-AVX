@@ -198,8 +198,6 @@ static void* ui_read_input_loop(void *v)
 {
 	UI *const ui = (UI*) v;
 
-	ui->is_running = true;
-
 	while (ui->event.loop && !feof(stdin) && !ferror(stdin)) {
 		ui_read_input(ui);
 	}
@@ -289,7 +287,6 @@ bool ui_event_exist(UI *ui)
  */
 void ui_event_init(UI *ui)
 {
-	ui->is_running = false;
 	event_init(&ui->event);
 	ui->event.reading = true;
 

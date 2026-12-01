@@ -1955,40 +1955,6 @@ static bool book_enhance_mark(Book *book, Position *root)
 #endif
 
 /**
- * @brief Mark a position to play.
- *
- * Here we look for all the positions with no link and mark them todo them.
- *
- * @param position Position to expand.
- * @param book Opening book.
- * @param depth Number of moves to play.
- */
-static void position_mark_to_play(Position *position, Book *book)
-{
-	Link *l;
-	Board target;
-	Position *child;
-
-	// if position is not done yet & good enough & inside the book height limit
-	if (!position_is_done(position, book) && board_count_empties(&position->board) >= book->options.n_empties && !board_is_game_over(&position->board)) {
-		position_set_done(position, book);
-
-		// seek for all children with no link
-		foreach_link(l, position) {
-			board_next(&position->board, l->move, &target);
-			child = book_probe(book, &target);
-			position_mark_to_play(child, book);
-		}
-
-		// expand the leaf is it has no link
-		if (position->n_link == 0) {
-			position_set_todo(position, book); book->stats.n_todo++;
-			if (book->stats.n_todo % 10 == 0) bprint("Book play %lld todo\r", book->stats.n_todo);
-		}
-	}
-}
-
-/**
  * @brief Remove bad links after book pruning.
  *
  * @param position Position to fix.
@@ -2250,73 +2216,6 @@ static void position_deviate_total(Position *position, Book *book, const int mov
 }
 
 /**
- * @brief Extend a position.
- *
- * Here we look for all the positions with a leaf better or equal to the bestscore and mark it to be expanded.
- *
- * @param position Position to expand.
- * @param book Opening book.
- * @param player_deviation Player's error.
- * @param opponent_deviation Opponent's error.
- * @param lower Error lower bound.
- * @param upper Error upper bound.
- */
-static void position_extend(Position *position, Book *book)
-{
-	Link *l;
-	Board target;
-	Position *child;
-
-	// if position is not done yet & good enough & inside the book height limit
-	if (!position_is_done(position, book) && board_count_empties(&position->board) >= book->options.n_empties && !board_is_game_over(&position->board)) {
-		position_set_done(position, book);
-
-		// seek for all children with a better leaf
-		foreach_link(l, position) {
-			board_next(&position->board, l->move, &target);
-			child = book_probe(book, &target);
-			position_extend(child, book);
-		}
-
-		// expand the leaf is it has the best score
-		if (position->leaf.score >= position->score.value) {
-			position_set_todo(position, book); book->stats.n_todo++;
-			if (book->stats.n_todo % 10 == 0) bprint("Book extend %lld todo\r", book->stats.n_todo);
-		}
-	}
-}
-
-/**
- * @brief Play a position.
- *
- * Here we look for all the positions with no link and expand them up to n_empties.
- *
- * @param position Position to expand.
- * @param book Opening book.
- * @param n_empties Number of empties to reach.
- */
-static void position_play(Position *position, Book *book, const int n_empties)
-{
-	Position child;
-
-	search_cleanup(book->search);
-	while (position->leaf.move != NOMOVE && board_count_empties(&position->board) >= n_empties) {
-		position_init(&child);
-
-		board_next(&position->board, position->leaf.move, &child.board);
-
-		child.level = position->level;
-		position_link(&child, book);
-		position_search(&child, book);
-		position->leaf.score = -child.score.value;
-		position_search(position, book);                     // TODO inverse me with position_search(&child, ...?
-		position_unique(&child);
-		book_add(book, &child);
-		position = book_probe(book, &child.board);
-	}
-}
-
-/**
  * @brief Enhance a position.
  *
  * This is the other important part of the opening book code, where it finds the best moves to add to the book by
@@ -2345,37 +2244,6 @@ static void position_enhance(Position *position, Book *book)
 		}
 
 		if (enhance_selects(position, book)) book_mark_todo(book, position);
-	}
-}
-
-/**
- * @brief Exhaust a position.
- *
- * Here we exhaustively add all moves to the book from this position.
- *
- * @param position Position to expand.
- * @param book Opening book.
- */
-static void position_exhaust(Position *position, Book *book)
-{
-	Board target;
-	Position *child;
-	Link *l;
-
-	if (!position_is_done(position, book) && board_count_empties(&position->board) >= book->options.n_empties && !board_is_game_over(&position->board)) {
-		position_set_done(position, book);
-		uint64_t moves = board_get_moves(&position->board);
-
-		foreach_link(l, position) {
-			board_next(&position->board, l->move, &target);
-			moves ^= x_to_bit(l->move);
-			child = book_probe(book, &target);
-			position_exhaust(child, book);
-		}
-
-		if (moves) {
-			position_set_todo(position, book); book->stats.n_todo++;
-		}
 	}
 }
 
@@ -8477,44 +8345,6 @@ void book_extract_skeleton(Book *book, Base *base)
 	bprint("%d games extracted   \n", base->n_games);
 }
 
-/**
- * @brief print a set of position.
- *
- * @param book Opening book.
- * @param n_empties Game stage.
- * @param n_positions Number of positions to extract.
- */
-void book_extract_positions(Book *book, const int n_empties, const int n_positions)
-{
-	PositionArray *a;
-	Position *p;
-	MoveList movelist;
-	Move *best, *second_best;
-	int i = 0;
-	char s[80];
-
-	bprint("Extracting %d positions at %d ...\n", n_positions, n_empties);
-	foreach_position(p, a, book) {
-		if (i == n_positions) break;
-		if (board_count_empties(&p->board) == n_empties) {
-			position_get_moves(p, &p->board, &movelist);
-			best = movelist_first(&movelist);
-			if (best) {
-				second_best = move_next(best);
-				if (second_best && best->score > second_best->score) {
-					++i;
-					board_to_string(&p->board, n_empties & 1, s);
-					bprint("%s %% bm ", s);
-					move_print(best->x, n_empties & 1, stdout);
-					bprint(":%+2d; ba ", best->score);
-					move_print(second_best->x, n_empties & 1, stdout);
-					bprint(":%+2d;\n", second_best->score);
-				}
-			}
-		}
-	}
-}
-
 /** the walk of book extract all */
 typedef struct ExtractAll {
 	Book *book;
@@ -8610,6 +8440,44 @@ bool book_extract_all(Book *book, const char *file)
 	if (!base_writer_close(x.writer)) return false;
 	bprint("%lld games extracted   \n", x.n_lines);
 	return true;
+}
+
+/**
+ * @brief print a set of position.
+ *
+ * @param book Opening book.
+ * @param n_empties Game stage.
+ * @param n_positions Number of positions to extract.
+ */
+void book_extract_positions(Book *book, const int n_empties, const int n_positions)
+{
+	PositionArray *a;
+	Position *p;
+	MoveList movelist;
+	Move *best, *second_best;
+	int i = 0;
+	char s[80];
+
+	bprint("Extracting %d positions at %d ...\n", n_positions, n_empties);
+	foreach_position(p, a, book) {
+		if (i == n_positions) break;
+		if (board_count_empties(&p->board) == n_empties) {
+			position_get_moves(p, &p->board, &movelist);
+			best = movelist_first(&movelist);
+			if (best) {
+				second_best = move_next(best);
+				if (second_best && best->score > second_best->score) {
+					++i;
+					board_to_string(&p->board, n_empties & 1, s);
+					bprint("%s %% bm ", s);
+					move_print(best->x, n_empties & 1, stdout);
+					bprint(":%+2d; ba ", best->score);
+					move_print(second_best->x, n_empties & 1, stdout);
+					bprint(":%+2d;\n", second_best->score);
+				}
+			}
+		}
+	}
 }
 
 /**

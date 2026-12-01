@@ -492,7 +492,7 @@ int options_read(const char *option, const char *value)
 
 		else if (strcmp(option, "game-file") == 0) option_string(&options.game_file, value);
 
-		else if (strcmp(option, "eval-file") == 0) options.eval_file = string_duplicate(value);
+		else if (strcmp(option, "eval-file") == 0) option_string(&options.eval_file, value);	// 11/13/2015
 
 		else if (strcmp(option, "book-file") == 0) {
 			// the book commands add an extension (".store", ".dev2", ...) to this name, in buffers of FILENAME_MAX characters

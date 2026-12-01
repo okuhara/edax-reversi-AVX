@@ -71,7 +71,7 @@ extern struct Level {
 
 #define CORR_BITS 16 /* size of the correction history (search-b) */
 
-/** search stare */
+/** search state */
 typedef struct Search {
 	Board board;                                  /**< othello board (16) */
 

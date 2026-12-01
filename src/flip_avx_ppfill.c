@@ -10,7 +10,7 @@
  *
  * @date 1998 - 2025
  * @author Toshihiko Okuhara
- * @version 4.6
+ * @version 4.5
  */
 
 #include "bit.h"

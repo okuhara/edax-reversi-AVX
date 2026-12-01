@@ -67,8 +67,6 @@
  *   -deviate2 <n1> <n2>  add positions with a per-move loss limit <n1> and a cumulative loss limit for both players <n2>.
  *   -enhance <n1> <n2>   add positions by improving score accuracy with a midgame error <n1> and an endcut error <n2>.
  *   -fill [n]            add positions between existing positions.
- *   -play                add positions by expanding positions without child positions.
- *   -extend              add positions by expanding positions where the leaf has the best score.
  *   -prune               remove unreachable positions.
  *   -add [file]          add positions from a game base file (txt, ggf, sgf or wthor format).
  *
