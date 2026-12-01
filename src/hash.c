@@ -33,7 +33,7 @@
 #include <assert.h>
 
 /** HashData init value */
-const HashData HASH_DATA_INIT = {{{0, 0, 0, 0}}, -SCORE_INF, SCORE_INF, {NOMOVE, NOMOVE}};
+const HashData HASH_DATA_INIT = {{{ 0, 0, 0, 0 }}, -SCORE_INF, SCORE_INF, { NOMOVE, NOMOVE }};
 
 /**
  * @brief Initialise the hashtable.
@@ -710,17 +710,23 @@ void hash_exclude_move(HashTable *hash_table, const Board *board, const unsigned
 {
 	int i;
 	Hash *hash;
+	SpinLock *lock;
 
 	hash = hash_table->hash + (hash_code & hash_table->hash_mask);
 	for (i = 0; i < HASH_N_WAY; ++i) {
-		if (board_equal(&hash->board, board)) {
-			if (hash->data.move[0] == move) {
-				hash->data.move[0] = hash->data.move[1];
-				hash->data.move[1] = NOMOVE;
-			} else if (hash->data.move[1] == move) {
-				hash->data.move[1] = NOMOVE;
+		if (board_equal(&hash->board, board) && hash_is_live(hash_table, hash)) {
+			lock = hash_lock(hash_table, hash_code);
+			spin_lock(lock);
+			if (board_equal(&hash->board, board) && hash_is_live(hash_table, hash)) {
+				if (hash->data.move[0] == move) {
+					hash->data.move[0] = hash->data.move[1];
+					hash->data.move[1] = NOMOVE;
+				} else if (hash->data.move[1] == move) {
+					hash->data.move[1] = NOMOVE;
+				}
+				hash->data.lower = SCORE_MIN;
 			}
-			hash->data.lower = SCORE_MIN;
+			spin_unlock(lock);
 			return;
 		}
 		++hash;
