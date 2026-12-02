@@ -332,8 +332,13 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
 				_mm_or_si128(_mm_broadcastq_epi64(*(__m128i *) &move->flipped), _mm_loadl_epi64((__m128i *) &X_TO_BIT[move->x])));
 			unsigned long long O = _mm_cvtsi128_si64(PO);
 			__m128i MM = get_moves_and_potential(_mm256_broadcastq_epi64(_mm_unpackhi_epi64(PO, PO)), _mm256_broadcastq_epi64(PO));
+  #if defined(__AVX512_VPOPCNTDQ__) && defined(__AVX512VL__)
+			MM = _mm_add_epi64(_mm_popcnt_epi64(MM), _mm_popcnt_epi64(_mm_and_si128(MM, _mm_set1_epi64x(0x8100000000000081))));	// weighted count
+			score = (36 - _mm_extract_epi32(MM, 2)) * w_potential_mobility + (36 - _mm_cvtsi128_si32(MM)) * w_mobility;
+  #else
 			score  = (36 - bit_weighted_count(_mm_extract_epi64(MM, 1))) * w_potential_mobility; // potential mobility
 			score += (36 - bit_weighted_count(_mm_cvtsi128_si64(MM))) * w_mobility; // real mobility
+  #endif
 #else
 			unsigned long long O = search->board.player ^ (move->flipped | x_to_bit(move->x));
 			unsigned long long P = search->board.opponent ^ move->flipped;
@@ -426,8 +431,14 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 				search_update_midgame(search, move);
 #ifdef __AVX2__
 				__m128i MM =  get_moves_and_potential(_mm256_set1_epi64x(search->board.player), _mm256_set1_epi64x(search->board.opponent));
+				moves = _mm_cvtsi128_si64(MM);
+  #if defined(__AVX512_VPOPCNTDQ__) && defined(__AVX512VL__)
+				MM = _mm_add_epi64(_mm_popcnt_epi64(MM), _mm_popcnt_epi64(_mm_and_si128(MM, _mm_set1_epi64x(0x8100000000000081))));	// weighted count
+				score = (36 - _mm_extract_epi32(MM, 2)) * w_potential_mobility + (36 - _mm_cvtsi128_si32(MM)) * w_mobility;
+  #else
 				score  = (36 - bit_weighted_count(_mm_extract_epi64(MM, 1))) * w_potential_mobility; // potential mobility
-				score += (36 - bit_weighted_count(moves = _mm_cvtsi128_si64(MM))) * w_mobility; // real mobility
+				score += (36 - bit_weighted_count(moves)) * w_mobility; // real mobility
+  #endif
 #else
 				score  = movelist_mobility_score(search->board.player, search->board.opponent, &moves);
 #endif
