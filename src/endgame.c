@@ -449,8 +449,8 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	}
 
 #if ENDGAME_HASH56
-	hash_entry56 = search->thread_hash56.hash + (board_get_hash_code(&hashboard.bb) & search->thread_hash56.hash_mask)
-		+ (1u << THREAD_LOCAL_HASH56_SIZE) * (search->eval.n_empties - 5);
+	hash_entry56 = search->thread_hash56.hash + (1u << THREAD_LOCAL_HASH56_SIZE) * (search->eval.n_empties - 5)
+		+ (board_get_hash_code(&hashboard.bb) & search->thread_hash56.hash_mask);
 	if (vhash_get_or_reset_local(hash_entry56, hashboard))
 		if (search_TC_NWS_local(&hash_entry56->data, alpha, ofssolid, &score)) return score;
 #endif
@@ -466,7 +466,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	if (prioritymoves == 0)	// all even
 		prioritymoves = moves;
 
-	if (search->eval.n_empties == 5) {	// transfer to search_solve_n, no longer uses n_empties, parity and uses incremental update_full_lines (53%)
+	if (search->eval.n_empties == 5) {	// transfer to search_solve_n, no longer uses n_empties, parity and uses update_full_lines in search_SC_NWS_4 (53%)
 		bool use_sc4 = USE_SC && alpha < -NWS_STABILITY_THRESHOLD[4];
 		if (use_sc4)
 			get_full_lines_on_demand(&search->eval.full_lines, search->board.player | search->board.opponent);
@@ -498,7 +498,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 #endif
 				}
 				search->empties[prev].next = x;	// restore
-\
+
 				if (score > bestscore) {
 					bestscore = score;
 					if (bestscore > alpha)	// (49%)
@@ -591,8 +591,8 @@ static int NWS_endgame_local(Search *search, const int alpha)
 		// transposition cutoff
 		// hash_get(&search->thread_hash, &hashboard.bb, hash_code, &hash_data.data)
 		unsigned char hashmove[2] = { NOMOVE, NOMOVE };
-		Hash *hash_entry = search->thread_hash.hash + (board_get_hash_code(&hashboard.bb) & search->thread_hash.hash_mask)
-			+ (1u << THREAD_LOCAL_HASH_SIZE) * (search->eval.n_empties - DEPTH_TO_SHALLOW_SEARCH - 1);
+		Hash *hash_entry = search->thread_hash.hash + (1u << THREAD_LOCAL_HASH_SIZE) * (search->eval.n_empties - DEPTH_TO_SHALLOW_SEARCH - 1)
+			+ (board_get_hash_code(&hashboard.bb) & search->thread_hash.hash_mask);
 		if (vhash_get_or_reset_local(hash_entry, hashboard)) {	// (6%)
 			hashmove[0] = hash_entry->data.move[0];
 			if (search_TC_NWS_local(&hash_entry->data, alpha, ofssolid, &score)) return score;
