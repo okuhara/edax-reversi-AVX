@@ -1237,7 +1237,7 @@ void ui_loop_edax(UI *ui)
 				play_no_stop(play, false);
 
 			/* edax options */
-			} else if (options_read(cmd, param)) {
+			} else if (options_read(cmd, param, false)) {
 				options_bound();
 				// parallel search changes:
 				if (search_count_tasks(&play->search) != options.n_task) {

@@ -98,7 +98,7 @@ int main(int argc, char **argv)
 	UI *ui;
 	Search search;
 	Base base;
-	bool ui_freed = true;
+	bool ui_freed = true, inifile_read;
 	int i, r, level = 0, size = 8;
 	char config_file[FILENAME_MAX + 1];
 	char *problem_file = NULL;
@@ -112,20 +112,14 @@ int main(int argc, char **argv)
 	// options.n_task default to system cpu number
 	options.n_task = get_cpu_number();
 
-	// options from edax.ini
-	options_parse_defaults("edax.ini");
+	// options from edax.ini, config.ini
+	inifile_read = options_parse("edax.ini");
 	if (!get_config_file_path(argv[0], config_file)) {
 		warn("the name of the folder of Edax is too long: its config.ini is not read, default settings are used\n");
 	} else {
-		options_parse_defaults(config_file);
-		if (strcmp(config_file, "config.ini") == 0) {
-			// started by its name alone (found through the PATH): the folder of the executable is not known,
-			// and config.ini is only looked for in the current folder
-			FILE *f = fopen(config_file, "r");
-			if (f) fclose(f);
-			else fprintf(stderr, "config.ini was not found in the current folder (Edax was started without its folder name): default settings are used\n");
-		}
+		inifile_read |= options_parse(config_file);
 	}
+	if (!inifile_read) fprintf(stderr, "config.ini or edax.ini was not found in the current folder: default settings are used\n");
 
 	// allocate ui
 	ui = (UI*) mm_malloc(sizeof *ui);	// Eval in Search in Play in UI
@@ -141,7 +135,7 @@ int main(int argc, char **argv)
 		while (*arg == '-') ++arg;
 		if (strcmp(arg, "v") == 0 || strcmp(arg, "version") == 0) version();
 		else if (ui_switch(ui, arg)) ;
-		else if ((r = (options_read(arg, argv[i + 1]))) > 0) i += r - 1;
+		else if ((r = (options_read(arg, argv[i + 1], false))) > 0) i += r - 1;
 		else if (strcmp(arg, "solve") == 0 && argv[i + 1]) problem_file = argv[++i];
 		else if (strcmp(arg, "complete") == 0 && argv[i + 1] && argv[i + 2]) { base_in = argv[++i]; base_out = argv[++i]; }
 		else if (strcmp(arg, "wtest") == 0 && argv[i + 1]) wthor_file = argv[++i];

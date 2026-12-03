@@ -146,9 +146,8 @@ typedef struct {
 extern Options options;
 
 void options_usage(void);
-int options_read(const char*, const char*);
-void options_parse(const char*);
-void options_parse_defaults(const char*);
+int options_read(const char*, const char*, bool);
+bool options_parse(const char*);
 void options_bound(void);
 int hash_table_size_auto(const int);
 void options_free(void);

@@ -198,9 +198,6 @@ void options_usage(void)
 	exit(EXIT_SUCCESS);
 }
 
-/** true while reading a file of default settings (edax.ini, config.ini) */
-static bool reading_defaults = false;
-
 /**
  * @brief Read the integer value of an option.
  *
@@ -372,7 +369,7 @@ static void option_pc_end(const char *option, const char *value, double table[61
 	}
 }
 
-int options_read(const char *option, const char *value)
+int options_read(const char *option, const char *value, bool reading_defaults)
 {
 	int read = 0;
 
@@ -423,8 +420,13 @@ int options_read(const char *option, const char *value)
 		else if (strcmp(option, "beta") == 0) options.beta = option_int(option, value, options.beta);
 		else if (strcmp(option, "all-best") == 0) option_boolean(option, value, &options.all_best);
 
-		else if (strcmp(option, "o") == 0 || strcmp(option, "option-file") == 0) options_parse(value);
-		else if (strcmp(option, "speed") == 0) {
+		else if (strcmp(option, "o") == 0 || strcmp(option, "option-file") == 0) {
+			// an option file may read another one ("option-file"): a file that reads itself, or a loop of files, is
+			// stopped (up to v4.5.5-nikque.15 the stack and the open files were exhausted)
+			if (reading_defaults)
+				warn("option-file in the ini-file ignored.\n");
+			else	options_parse(value);
+		} else if (strcmp(option, "speed") == 0) {
 			options.speed_set = (strcmp(value, "auto") != 0);
 			if (options.speed_set) options.speed = string_to_real(value, options.speed);
 		}
@@ -622,7 +624,7 @@ static void settings_parse_line(char *line, const char *file, int n_line)
 		if (words[i][j] == '\0' && value[j] == '\0') { strcpy(value, words[i]); break; }
 	}
 
-	if (options_read(key, value) == 0) {
+	if (options_read(key, value, true) == 0) {
 		warn("%s:%d: unknown or incomplete setting \"%s\" ignored\n", file, n_line, key);
 	}
 }
@@ -632,46 +634,24 @@ static void settings_parse_line(char *line, const char *file, int n_line)
  *
  * @param file Option file name.
  */
-void options_parse(const char *file)
+bool options_parse(const char *file)
 {
-	// an option file may read another one ("option-file"): a file that reads itself, or a loop of files, is
-	// stopped (up to v4.5.5-nikque.15 the stack and the open files were exhausted)
-	static int depth = 0;
 	char *line;
 	FILE *f;
 
-	if (depth >= 16) {
-		warn("%s: too many option files read from one another\n", file);
-		return;
-	}
 	f = fopen(file, "r");
-	if (f != NULL) {
-
+	if (f == NULL)
+		return false;
+	else {
 		int n_line = 0;
-		++depth;
 		while ((line = string_read_line(f)) != NULL) {
 			settings_parse_line(line, file, ++n_line);
 			free(line);
 		}
-		--depth;
 
 		fclose(f);
+		return true;
 	}
-}
-
-/**
- * @brief parse default settings from a file (edax.ini, config.ini).
- *
- * Same as options_parse(), except that a level only sets the initial level: it does not
- * count as a level given by the user (no level cap with a time control, see play_level()).
- *
- * @param file Option file name.
- */
-void options_parse_defaults(const char *file)
-{
-	reading_defaults = true;
-	options_parse(file);
-	reading_defaults = false;
 }
 
 /**

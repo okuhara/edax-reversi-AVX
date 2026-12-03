@@ -525,8 +525,8 @@ LIBEDAX_API void libedax_initialize(int argc, char **argv)
 	options.n_task = get_cpu_number();
 
 	// options from edax.ini & config.ini
-	options_parse_defaults("edax.ini");
-	options_parse_defaults("config.ini");
+	options_parse("edax.ini");
+	options_parse("config.ini");
 
 	// set verbosity
 	options.verbosity = 0;
@@ -547,7 +547,7 @@ LIBEDAX_API void libedax_initialize(int argc, char **argv)
 		if (arg == NULL) continue;
 		while (*arg == '-') ++arg;
 		if (strcmp(arg, "v") == 0 || strcmp(arg, "version") == 0) version();
-		else if ((r = options_read(arg, i + 1 < argc ? argv[i + 1] : NULL)) > 0) i += r - 1;
+		else if ((r = options_read(arg, i + 1 < argc ? argv[i + 1] : NULL, false)) > 0) i += r - 1;
 		else warn("unknown or incomplete option \"%s\" ignored\n", argv[i]);
 	}
 	options_bound();
@@ -2601,7 +2601,7 @@ LIBEDAX_API void edax_set_option(const char *option_name, const char *val)
 	play = g_ui->play;
 
 	/* edax options */
-	if (options_read(option_name, val)) {
+	if (options_read(option_name, val, false)) {
 		options_bound();
 		// parallel search changes:
 		if (search_count_tasks(&play->search) != options.n_task) {
