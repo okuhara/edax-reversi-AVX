@@ -357,8 +357,7 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
 /** weight of the evaluation in the move sorting (search-b: sort-eval-shift a,b,c; 2,1,0 as before) */
 static inline int sort_eval_weight(const int i)
 {
-	const int s = options.sort_eval_shift[i];
-	return s >= 0 ? (w_eval >> s) : (w_eval << -s);
+	return (w_eval << 4) >> (options.sort_eval_shift[i] + 4);	// options.sort_eval_shift[i] = -4 .. 30
 }
 
 /**
