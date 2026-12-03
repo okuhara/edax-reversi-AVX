@@ -1741,7 +1741,7 @@ int game_analyze(Game *game, Search *search, const int n_empties, const bool app
 			score = MAX(stack[i].played.score, stack[i].best.score);
 		}
 
-		//backpropagate the score
+		// backpropagate the score
 		while (n_move > 0 && stack[--n_move].n_empties <= n_empties) {
 			if (stack[n_move].played.score < stack[n_move].best.score) {
 				++n_error;

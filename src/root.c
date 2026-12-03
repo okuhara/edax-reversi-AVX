@@ -124,6 +124,12 @@ static int guess_move(Search *search, Board *board)
 {
 	HashData hash_data;
 	Board saved = search->board;
+	const unsigned long long moves = board_get_moves(board);
+
+	// PVS_shallow() does not store a position with one move, or a pass (nor at depth 2...): its only move is
+	// the guess (up to v4.5.5-nikque.15 the line stopped there, and a debug build failed its assertion)
+	if (moves == 0) return PASS;
+	if ((moves & (moves - 1)) == 0) return first_bit(moves);
 
 	search->board = *board; search_setup(search);
 
@@ -131,15 +137,6 @@ static int guess_move(Search *search, Board *board)
 	hash_get_from_board(&search->shallow_table, board, &hash_data);
 
 	search->board = saved; search_setup(search);
-
-	// PVS_shallow() does not store a position with one move, or a pass (nor at depth 2...): its only move is
-	// the guess (up to v4.5.5-nikque.15 the line stopped there, and a debug build failed its assertion)
-	if (hash_data.move[0] == NOMOVE && !board_is_game_over(board)) {
-		const unsigned long long moves = board_get_moves(board);
-		if (moves == 0) return PASS;
-		if ((moves & (moves - 1)) == 0) return first_bit(moves);
-	}
-
 	return hash_data.move[0];
 }
 
