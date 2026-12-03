@@ -123,7 +123,7 @@ int main(int argc, char **argv)
 			// and config.ini is only looked for in the current folder
 			FILE *f = fopen(config_file, "r");
 			if (f) fclose(f);
-			else warn("config.ini was not found in the current folder (Edax was started without its folder name): default settings are used\n");
+			else fprintf(stderr, "config.ini was not found in the current folder (Edax was started without its folder name): default settings are used\n");
 		}
 	}
 
