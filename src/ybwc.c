@@ -478,7 +478,11 @@ void task_search(Task *task)
 		if (search->height == 0) {
 			move->cost = search_get_pv_cost(search);
 			move->score = search_bound(search, move->score);
-			if (log_is_open(&search_log)) show_current_move(search_log.f, search, move, alpha, node->beta, true);
+			if (log_is_open(&search_log)) {
+				lock(&search_log.lock);
+				show_current_move(search_log.f, search, move, alpha, node->beta, true);
+				unlock(&search_log.lock);
+			}
 		}
 
 		lock(&node->lock);

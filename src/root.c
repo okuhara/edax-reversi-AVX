@@ -68,6 +68,7 @@ void pv_debug(Search *search, const Move *bestmove, FILE *f)
 		} else x = NOMOVE;
 	}
 	fputc('\n', f);
+	fflush(f);
 
 	spin_unlock(&search->result->spin);
 }
@@ -204,7 +205,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 			line_push(&result->pv, move.x);
 
 			hash_code = board_get_hash_code(&board);
-			if ((hash_get(&search->pv_table, &board, hash_code, &hash_data) || hash_get(&search->hash_table, &board, hash_code, &hash_data)) 
+			if ((hash_get(&search->pv_table, &board, hash_code, &hash_data) || hash_get(&search->hash_table, &board, hash_code, &hash_data))
 			 && (hash_data.wl.c.depth >= expected_depth && hash_data.wl.c.selectivity >= expected_selectivity)
 			 && (hash_data.upper <= expected_bound.upper && hash_data.lower >= expected_bound.lower)) {
 				x = hash_data.move[0];
@@ -220,20 +221,18 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 
 	if (log_is_open(&search_log)) {
 		lock(&search_log.lock);
-			log_print(&search_log, "id = %d ; ", search->id);
-			log_print(&search_log, "level = %2d@%2d%% ; ", result->depth, selectivity_table[result->selectivity].percent);
-			log_print(&search_log, "ab = [%+03d, %+03d]:\n", alpha, beta);
-			log_print(&search_log, "stability bounds = [%+03d, %+03d]:\n", search->stability_bound.lower, search->stability_bound.upper);
-			log_print(&search_log, "%+03d < score = %+03d < %+03d; time = ", result->bound[result->move].lower, result->score, result->bound[result->move].upper);
+			fprintf(search_log.f, "%2d> => BEST MOVE FOUND! ", search->id);
+			fprintf(search_log.f, "level = %2d@%2d%% ; ", result->depth, selectivity_table[result->selectivity].percent);
+			fprintf(search_log.f, "ab = [%+03d, %+03d], ", alpha, beta);
+			fprintf(search_log.f, "stability bounds = [%+03d, %+03d]: ", search->stability_bound.lower, search->stability_bound.upper);
+			fprintf(search_log.f, "%+03d ≤ score = %+03d ≤ %+03d; time = ", result->bound[result->move].lower, result->score, result->bound[result->move].upper);
 			time_print(result->time, false, search_log.f);
-			log_print(&search_log, "; nodes = %lld N; ", result->n_nodes);
-			if (result->time > 0) {log_print(&search_log, "speed = %9.0f Nps", 1000.0 * result->n_nodes / result->time);}
-			log_print(&search_log, "\npv = ");
-			line_print(&result->pv, 200, " ", search_log.f);
-			log_print(&search_log, "\npv-debug = ");
+			fprintf(search_log.f, "; nodes = %lld N;", result->n_nodes);
+			if (result->time > 0) fprintf(search_log.f, " speed = %9.0f Nps", 1000.0 * result->n_nodes / result->time);
+			fprintf(search_log.f, "\n%2d>   pv = ", search->id);
+			line_print(&result->pv, result->pv.n_moves * 3, " ", search_log.f);
+			fprintf(search_log.f, "\n%2d>   pv-debug = ", search->id);
 			pv_debug(search, bestmove, search_log.f);
-			log_print(&search_log, "\n\n");
-			fflush(search_log.f);
 		unlock(&search_log.lock);
 	}
 
@@ -243,7 +242,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 void show_current_move(FILE *f, Search *search, const Move *move, const int alpha, const int beta, const bool parallel) {
 	char s[4];
 
-	fprintf(f, "current move: %s [%+03d, %+03d], %s => %+03d; ", (parallel ? " // ":" -- "), alpha, beta, move_to_string(move->x, BLACK, s), move->score);
+	fprintf(f, "%2d> current move: %s [%+03d, %+03d], %s => %+03d; ", search->id, (parallel ? " // ":" -- "), alpha, beta, move_to_string(move->x, BLACK, s), move->score);
 	pv_debug(search, move, f);
 }
 
@@ -387,7 +386,11 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 				assert(search->stability_bound.lower <= move->score && move->score <= search->stability_bound.upper);
 			search_restore_midgame(search, move->x, &eval0);
 			search->board = board0;
-			if (log_is_open(&search_log)) show_current_move(search_log.f, search, move, alpha, beta, false);
+			if (log_is_open(&search_log)) {
+				lock(&search_log.lock);
+				show_current_move(search_log.f, search, move, alpha, beta, false);
+				unlock(&search_log.lock);
+			}
 			node_update(&node, move);
 			if (search->options.verbosity == 4) pv_debug(search, move, stdout);
 
@@ -412,7 +415,11 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 					assert(SCORE_MIN <= move->score && move->score <= SCORE_MAX);
 					search_restore_midgame(search, move->x, &eval0);
 					search->board = board0;
-					if (log_is_open(&search_log)) show_current_move(search_log.f, search, move, alpha, beta, false);
+					if (log_is_open(&search_log)) {
+						lock(&search_log.lock);
+						show_current_move(search_log.f, search, move, alpha, beta, false);
+						unlock(&search_log.lock);
+					}
 					node_update(&node, move);
 					assert(SCORE_MIN <= node.bestscore && node.bestscore <= SCORE_MAX);
 				}
@@ -500,7 +507,12 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 	if (beta > high) beta = high;
 	if (score < low) score = low; else if (score > high) score = high;
 	if (score < alpha) score = alpha; else if (score > beta) score = beta;
-	log_print(&search_log, "initial bound = [%+03d, %+03d]\n", low, high);
+	if (log_is_open(&search_log)) {
+		lock(&search_log.lock);
+		fprintf(search_log.f, "%2d> initial aspiration window = [%+03d, %+03d]\n", search->id, low, high);
+		fflush(search_log.f);
+		unlock(&search_log.lock);
+	}
 
 	foreach_move(move, search->movelist) {
 		search->result->bound[move->x].lower = low;
@@ -515,8 +527,14 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 
 		// if in multipv mode or the alphabeta window is already small, search directly
 		if (depth <= search->options.multipv_depth || beta - alpha <= 2 * width) {
-			log_print(&search_log, "direct root_PVS [%d, %d]:\n", low, high);
+			if (log_is_open(&search_log)) {
+				lock(&search_log.lock);
+				fprintf(search_log.f, "%2d> direct root_PVS [%+3d, %+3d]:\n", search->id, alpha, beta);
+				fflush(search_log.f);
+				unlock(&search_log.lock);
+			}
 			score = PVS_root(search, alpha, beta, depth);
+
 		} else { // otherwise iterate search with small windows until the score is bounded by the window, or a cut
 			left = right = (i <= 0 ? 1 : i) * width;
 			for (;;) {
@@ -525,7 +543,12 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 				if (low >= high) break;
 				if (low >= SCORE_MAX) low = SCORE_MAX - 1;
 				if (high <= SCORE_MIN) high = SCORE_MIN + 1;
-				log_print(&search_log, "aspiration search [%d, %d]:\n", low, high);
+				if (log_is_open(&search_log)) {
+					lock(&search_log.lock);
+					fprintf(search_log.f, "%2d> aspiration search [%+3d, %+3d]:\n", search->id, low, high);
+					fflush(search_log.f);
+					unlock(&search_log.lock);
+				}
 
 				score = PVS_root(search, low, high, depth);
 
@@ -547,10 +570,12 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 		if (is_depth_solving(depth, search->eval.n_empties)
 		&& ((alpha < score && score < beta) || (score == alpha && score == options.alpha) || (score == beta && score == options.beta))
 		&& !is_pv_ok(search, search->result->move, depth)) {
-			log_print(&search_log, "*** WRONG PV => re-research id %d ***\n", search->id);
 			if (log_is_open(&search_log)) {
+				lock(&search_log.lock);
+				fprintf(search_log.f, "%2d> *** WRONG PV => re-research ***\n%2d> ", search->id, search->id);
 				pv_debug(search, movelist_first(&search->movelist), search_log.f);
 				putc('\n', search_log.f); fflush(search_log.f);
+				unlock(&search_log.lock);
 			}
 			if (options.debug_cassio) {
 				printf("DEBUG: Wrong PV: "); pv_debug(search, movelist_first(&search->movelist), stdout); putchar('\n'); fflush(stdout); 
@@ -562,7 +587,12 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 			continue;
 		}
 		if (is_depth_solving(depth, search->eval.n_empties) && (score & 1)) {
-			log_print(&search_log, "*** UNEXPECTED ODD SCORE (score=%+d) => re-research id %d ***\n", score, search->id);
+			if (log_is_open(&search_log)) {
+				lock(&search_log.lock);
+				fprintf(search_log.f, "%2d> *** UNEXPECTED ODD SCORE (score=%+d) => re-research ***\n", search->id, score);
+				fflush(search_log.f);
+				unlock(&search_log.lock);
+			}
 			cassio_debug("wrong odd score => re-research.\n");
 			continue;
 		}
@@ -576,6 +606,7 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 	if (options.noise <= depth && search->options.verbosity >= 2) {
 		search->observer(search->result);
 	}
+	log_print(&search_log, "\n");
 
 	return score;
 }
@@ -873,7 +904,8 @@ void iterative_deepening(Search *search, int alpha, int beta)
 
 	if (log_is_open(&search_log)) {
 		lock(&search_log.lock);
-		log_print(&search_log, "\n\n*** Search: id: %d ***\n", search->id);
+		fprintf(search_log.f, "%2d> ", search->id);
+		fflush(search_log.f);
 	}
 
 	// reuse last search ?
@@ -886,8 +918,9 @@ void iterative_deepening(Search *search, int alpha, int beta)
 			hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent,
 			hash_data.wl.c.date, hash_data.wl.c.cost);
 		if (log_is_open(&search_log)) {
-			log_print(&search_log, "--- Next Search ---: ");
+			fprintf(search_log.f, "--- Next Search (from hash) ---:\nHash = ");
 			hash_print(&hash_data, search_log.f);
+			fprintf(search_log.f, "\n");
 		}
 		old_depth = hash_data.wl.c.depth;
 		old_selectivity = hash_data.wl.c.selectivity;
@@ -901,7 +934,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 				score = hash_data.lower;
 			} else {
 				search_adjust_time(search, true);
-				log_print(&search_log, "--- New Search (inexact score) ---:\n");
+				log_print(&search_log, "--- New Search (unbounded score) ---:\n");
 			}
 		}
 
@@ -921,9 +954,10 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	}
 
 	if (log_is_open(&search_log)) {
-		log_print(&search_log,"date: pv = %d, main = %d %s\n", search->pv_table.date, search->hash_table.date, search->options.keep_date ? "(keep)":"");
-		log_print(&search_log,"iterating from level %d@%d\n", start, selectivity_table[search->selectivity].percent);
-		log_print(&search_log, "alloted time: mini=%.1fs maxi=%.1fs extra=%.1fs\n", 0.001 * search->time.mini, 0.001 * search->time.maxi, 0.001 * search->time.extra);
+		fprintf(search_log.f,"%2d> date: pv = %d, main = %d %s\n", search->id, search->pv_table.date, search->hash_table.date, search->options.keep_date ? "(keep)":"");
+		fprintf(search_log.f,"iterating from level %d@%d\n", start, selectivity_table[search->selectivity].percent);
+		fprintf(search_log.f, "alloted time: mini=%.1fs maxi=%.1fs extra=%.1fs\n", 0.001 * search->time.mini, 0.001 * search->time.maxi, 0.001 * search->time.extra);
+		fflush(search_log.f);
 		unlock(&search_log.lock);
 	}
 
@@ -964,6 +998,12 @@ void iterative_deepening(Search *search, int alpha, int beta)
 
 	// midgame : iterative depth
 	for (search->depth = start; search->depth < end; search->depth += 2) {
+		if (log_is_open(&search_log)) {
+			lock(&search_log.lock);
+			fprintf(search_log.f, "%2d> iterative deepening: %d\n", search->id, search->depth);
+			fflush(search_log.f);
+			unlock(&search_log.lock);
+		}
 		search->depth_pv_extension = get_pv_extension(search->depth, search->eval.n_empties);
 		lazy_start(search, search->depth, false, n_helpers);
 		score = aspiration_search(search, SCORE_MIN, SCORE_MAX/*alpha, beta*/, search->depth, score);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
@@ -1075,14 +1115,15 @@ void* search_run(void *v)
 
 	if (log_is_open(&search_log)) {
 		lock(&search_log.lock);
-		log_print(&search_log, "\n*** Search id: %d ", search->id);
-		if (search_get_state(search) == STOP_TIMEOUT) log_print(&search_log, "out of time");
-		else if (search_get_state(search) == STOP_ON_DEMAND) log_print(&search_log, "stopped on user demand");
-		else if (search_get_state(search) == STOP_PONDERING) log_print(&search_log, "stop pondering");
-		else if (search_get_state(search) == STOP_PARALLEL_SEARCH) log_print(&search_log, "### BUG: stop parallel search reached root! ###");
-		else if (search_get_state(search) == RUNNING) log_print(&search_log, "completed");
-		else log_print(&search_log, "### BUG: unkwown stop condition %d ###", search_get_state(search));
-		log_print(&search_log, " ***\n\n");
+		fprintf(search_log.f, "*%d> *** ", search->id);
+		if (search_get_state(search) == STOP_TIMEOUT) fprintf(search_log.f, "out of time");
+		else if (search_get_state(search) == STOP_ON_DEMAND) fprintf(search_log.f, "stopped on user demand");
+		else if (search_get_state(search) == STOP_PONDERING) fprintf(search_log.f, "stop pondering");
+		else if (search_get_state(search) == STOP_PARALLEL_SEARCH) fprintf(search_log.f, "### BUG: stop parallel search reached root! ###");
+		else if (search_get_state(search) == RUNNING) fprintf(search_log.f, "completed");
+		else fprintf(search_log.f, "### BUG: unkwown stop condition %d ###", search_get_state(search));
+		fprintf(search_log.f, " ***\n\n");
+		fflush(search_log.f);
 		unlock(&search_log.lock);
 	}
 
