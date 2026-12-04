@@ -1045,28 +1045,23 @@ int get_stability(const unsigned long long P, const unsigned long long O, const 
  * @param P bitboard with player's discs.
  * @return the number of stable discs around the corner.
  */
+#ifndef hasSSE2	// SSE2 version in board_sse.c
 int get_corner_stability(const unsigned long long P)
 {
-#ifdef POPCOUNT
+  #ifdef POPCOUNT
 	// stable = (((0x0100000000000001 & P) << 1) | ((0x8000000000000080 & P) >> 1) | ((0x0000000000000081 & P) << 8) | ((0x8100000000000000 & P) >> 8) | 0x8100000000000081) & P;
   	unsigned int P2187 = (P >> 48) | (P << 16);	// ror 48
 	unsigned int stable = 0x00818100 & P2187;
 	stable |= ((((stable * 5) >> 1) & 0x00424200) | (stable << 8) | (stable >> 8)) & P2187;	// 1-8 alias does not matter since corner is stable anyway
 	return bit_count_32(stable);
 
-#else	// kindergarten
+  #else	// kindergarten
 	static const char n_stable_h2a2h1g1b1a1[64] = {
 		0, 1, 0, 2, 0, 1, 0, 2, 1, 2, 1, 3, 2, 3, 2, 4,
 		0, 2, 0, 3, 0, 2, 0, 3, 1, 3, 1, 4, 2, 4, 2, 5,
 		0, 1, 0, 2, 0, 1, 0, 2, 2, 3, 2, 4, 3, 4, 3, 5,
 		0, 2, 0, 3, 0, 2, 0, 3, 2, 4, 2, 5, 3, 5, 3, 6
 	};
-
-  #if 0 // defined(__BMI2__) && !defined(__bdver4__) && !defined(__znver1__) && !defined(__znver2__)	// BMI2 CPU has POPCOUNT
-	int cnt = n_stable_h2a2h1g1b1a1[_pext_u32((unsigned int) vertical_mirror(P), 0x000081c3)]
-		+ n_stable_h2a2h1g1b1a1[_pext_u32((unsigned int) P, 0x000081c3)];
-
-  #else
 	static const char n_stable_h8g8b8a8h7a7[64] = {
 		0, 0, 0, 0, 1, 2, 1, 2, 0, 0, 0, 0, 2, 3, 2, 3,
 		0, 0, 0, 0, 1, 2, 1, 2, 0, 0, 0, 0, 2, 3, 2, 3,
@@ -1076,12 +1071,12 @@ int get_corner_stability(const unsigned long long P)
 
 	int cnt = n_stable_h8g8b8a8h7a7[(((unsigned int) (P >> 32) & 0xc3810000) * 0x00000411) >> 26]
 		+ n_stable_h2a2h1g1b1a1[(((unsigned int) P & 0x000081c3) * 0x04410000) >> 26];
-  #endif
 	// assert(cnt == bit_count((((0x0100000000000001 & P) << 1) | ((0x8000000000000080 & P) >> 1) | ((0x0000000000000081 & P) << 8) | ((0x8100000000000000 & P) >> 8) | 0x8100000000000081) & P));
 	return cnt;
 
-#endif
+  #endif
 }
+#endif
 
 /**
  * @brief Compute a hash code.

@@ -90,7 +90,12 @@ unsigned long long get_stable_edge(const unsigned long long, const unsigned long
 void get_full_lines(V4DI*, const unsigned long long);
 int get_stability(const unsigned long long, const unsigned long long, const V4DI*);
 int get_edge_stability(const unsigned long long, const unsigned long long);
-int get_corner_stability(const unsigned long long);
+#ifdef hasSSE2
+	int vectorcall get_corner_stability_sse(__m128i);
+	#define get_corner_stability(P)	get_corner_stability_sse(_mm_cvtsi64_si128(P))
+#else
+	int get_corner_stability(const unsigned long long);
+#endif
 unsigned long long board_get_hash_code(const Board*);
 int board_get_square_color(const Board*, const int);
 bool board_is_occupied(const Board*, const int);

@@ -983,3 +983,29 @@ int get_stability(const unsigned long long P, const unsigned long long O, const 
 	return bit_count_si64(v_stable);
 }
 #endif
+
+#ifdef hasSSE2
+/**
+ * @brief Estimate corner stability.
+ *
+ * Count the number of stable discs around the corner. Limiting the count
+ * to the corner keep the function fast but still get this information,
+ * particularly important at Othello. Corner stability will be used for
+ * move sorting.
+ *
+ * @param OP bitboard with player's discs in lane 0.
+ * @return the number of stable discs around the corner.
+ */
+int vectorcall get_corner_stability_sse(__m128i OP)
+{
+	__m128i PP = _mm_shufflelo_epi16(OP, 0xcc);	// P87:P21:P87:P21
+	const __m128i corner = _mm_set_epi16(0, 0, 0, 0, 0x8000, 0x0080, 0x0100, 0x0001);	// H8:H1:A8:A1
+	__m128i mask = _mm_cmpeq_epi16(_mm_and_si128(PP, corner), corner);
+	PP = _mm_and_si128(_mm_and_si128(PP, _mm_set_epi16(0, 0, 0, 0, 0xc080, 0x80c0, 0x0301, 0x0103)), mask);
+  #if defined(POPCOUNT) && defined(HAS_CPU_64)
+	return bit_count_si64(PP);
+  #else
+	return bit_count_32(_mm_cvtsi128_si32(_mm_or_si128(PP, _mm_shufflelo_epi16(PP, 0x4e))));
+  #endif
+}
+#endif

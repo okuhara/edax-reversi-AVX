@@ -330,7 +330,6 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
 #ifdef __AVX2__
 			__m128i PO = _mm_xor_si128(*(__m128i *) &search->board,
 				_mm_or_si128(_mm_broadcastq_epi64(*(__m128i *) &move->flipped), _mm_loadl_epi64((__m128i *) &X_TO_BIT[move->x])));
-			unsigned long long O = _mm_cvtsi128_si64(PO);
 			__m128i MM = get_moves_and_potential(_mm256_broadcastq_epi64(_mm_unpackhi_epi64(PO, PO)), _mm256_broadcastq_epi64(PO));
   #if defined(__AVX512_VPOPCNTDQ__) && defined(__AVX512VL__)
 			MM = _mm_add_epi64(_mm_popcnt_epi64(MM), _mm_popcnt_epi64(_mm_and_si128(MM, _mm_set1_epi64x(0x8100000000000081))));	// weighted count
@@ -339,13 +338,15 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
 			score  = (36 - bit_weighted_count(_mm_extract_epi64(MM, 1))) * w_potential_mobility; // potential mobility
 			score += (36 - bit_weighted_count(_mm_cvtsi128_si64(MM))) * w_mobility; // real mobility
   #endif
+			score += get_corner_stability_sse(PO) * w_corner_stability; // corner stability
+
 #else
 			unsigned long long O = search->board.player ^ (move->flipped | x_to_bit(move->x));
 			unsigned long long P = search->board.opponent ^ move->flipped;
 			unsigned long long dummy;
 			score  = movelist_mobility_score(P, O, &dummy);
-#endif
 			score += get_corner_stability(O) * w_corner_stability; // corner stability
+#endif
 			score += SQUARE_VALUE[move->x]; // square type
 			score += (search->eval.parity & QUADRANT_ID[move->x]) ? parity_weight : 0; // parity
 			SEARCH_UPDATE_ALL_NODES(search->n_nodes);
