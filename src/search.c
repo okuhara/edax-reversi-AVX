@@ -1851,15 +1851,14 @@ Stop search_get_state(Search *search)
 int search_guess(Search *search, const Board *board)
 {
 	HashData hash_data;
-	int move = NOMOVE;
+	int move;
 	unsigned long long hash_code;
-	const unsigned long long moves = board_get_moves(board);
 
-	if (moves == 0) return PASS;
-	if ((moves & (moves - 1)) == 0) return first_bit(moves);
-
-	hash_code = board_get_hash_code(board);
-	if (hash_get(&search->pv_table, board, hash_code, &hash_data)) move = hash_data.move[0];
-	if (move == NOMOVE && hash_get(&search->hash_table, board, hash_code, &hash_data)) move = hash_data.move[0];
+	move = board_pass_or_forced_move(board);
+	if (move == NOMOVE) {
+		hash_code = board_get_hash_code(board);
+		if (hash_get(&search->pv_table, board, hash_code, &hash_data)) move = hash_data.move[0];
+		if (move == NOMOVE && hash_get(&search->hash_table, board, hash_code, &hash_data)) move = hash_data.move[0];
+	}
 	return move;
 }

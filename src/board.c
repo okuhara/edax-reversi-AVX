@@ -1147,6 +1147,22 @@ bool board_is_game_over(const Board *board)
 		!can_move(board->opponent, board->player);
 }
 
+/**
+ * @brief Check if pass or forced move.
+ *
+ * @param board board.
+ * @return PASS or the forced move, otherwise NOMOVE.
+ */
+int board_pass_or_forced_move(const Board *board)
+{
+	unsigned long long moves = board_get_moves(board);
+	if (moves == 0) {
+		if (can_move(board->opponent, board->player))
+			return PASS;
+	} else if ((moves & (moves - 1)) == 0)
+		return first_bit(moves);
+	return NOMOVE;
+}
 
 /**
  * @brief Check if the game is over.

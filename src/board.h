@@ -105,6 +105,7 @@ void board_print_FEN(const Board*, const int, FILE*);
 char* board_to_FEN(const Board*, const int, char*);
 bool board_is_pass(const Board*);
 bool board_is_game_over(const Board*);
+int board_pass_or_forced_move(const Board*);
 int board_count_empties(const Board *board);
 #if defined(USE_GAS_X86) || defined(USE_MSVC_X86)
 	void init_mmx (void);

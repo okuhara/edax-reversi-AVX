@@ -124,12 +124,6 @@ static int guess_move(Search *search, Board *board)
 {
 	HashData hash_data;
 	Board saved = search->board;
-	const unsigned long long moves = board_get_moves(board);
-
-	// PVS_shallow() does not store a position with one move, or a pass (nor at depth 2...): its only move is
-	// the guess (up to v4.5.5-nikque.15 the line stopped there, and a debug build failed its assertion)
-	if (moves == 0) return PASS;
-	if ((moves & (moves - 1)) == 0) return first_bit(moves);
 
 	search->board = *board; search_setup(search);
 
@@ -201,13 +195,18 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 			fail_low = !fail_low;
 			line_push(&result->pv, move.x);
 
-			hash_code = board_get_hash_code(&board);
-			if ((hash_get(&search->pv_table, &board, hash_code, &hash_data) || hash_get(&search->hash_table, &board, hash_code, &hash_data))
-			 && (hash_data.wl.c.depth >= expected_depth && hash_data.wl.c.selectivity >= expected_selectivity)
-			 && (hash_data.upper <= expected_bound.upper && hash_data.lower >= expected_bound.lower)) {
-				x = hash_data.move[0];
-			} else x = NOMOVE;
-			if (guess_pv && x == NOMOVE && fail_low) x = guess_move(search, &board);
+			// PVS_shallow() does not store a position with one move, or a pass (nor at depth 2...): its only move is
+			// the guess (up to v4.5.5-nikque.15 the line stopped there, and a debug build failed its assertion)
+			x = board_pass_or_forced_move(&board);
+			if (x == NOMOVE) {
+				hash_code = board_get_hash_code(&board);
+				if ((hash_get(&search->pv_table, &board, hash_code, &hash_data) || hash_get(&search->hash_table, &board, hash_code, &hash_data))
+				 && (hash_data.wl.c.depth >= expected_depth && hash_data.wl.c.selectivity >= expected_selectivity)
+				 && (hash_data.upper <= expected_bound.upper && hash_data.lower >= expected_bound.lower)) {
+					x = hash_data.move[0];
+ 				}
+ 				if (guess_pv && x == NOMOVE && fail_low) x = guess_move(search, &board);
+			}
 		} else x = NOMOVE;
 	}
 
