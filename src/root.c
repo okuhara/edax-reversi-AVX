@@ -235,11 +235,15 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 	if (has_changed && options.noise <= depth && search->options.verbosity == 3) search->observer(search->result);
 }
 
-void show_current_move(FILE *f, Search *search, const Move *move, const int alpha, const int beta, const bool parallel) {
+void log_current_move(Log *log, Search *search, const Move *move, const int alpha, const int beta, const bool parallel) {
 	char s[4];
 
-	fprintf(f, "%2d> current move: %s [%+03d, %+03d], %s => %+03d; ", search->id, (parallel ? " // ":" -- "), alpha, beta, move_to_string(move->x, BLACK, s), move->score);
-	pv_debug(search, move, f);
+	if (log_is_open(log)) {
+		lock(&log->lock);
+		fprintf(log->f, "%2d> current move: %s [%+03d, %+03d], %s => %+03d; ", search->id, (parallel ? " // ":" -- "), alpha, beta, move_to_string(move->x, BLACK, s), move->score);
+		pv_debug(search, move, log->f);
+		unlock(&log->lock);
+	}
 }
 
 /**
@@ -382,11 +386,7 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 				assert(search->stability_bound.lower <= move->score && move->score <= search->stability_bound.upper);
 			search_restore_midgame(search, move->x, &eval0);
 			search->board = board0;
-			if (log_is_open(&search_log)) {
-				lock(&search_log.lock);
-				show_current_move(search_log.f, search, move, alpha, beta, false);
-				unlock(&search_log.lock);
-			}
+			log_current_move(&search_log, search, move, alpha, beta, false);
 			node_update(&node, move);
 			if (search->options.verbosity == 4) pv_debug(search, move, stdout);
 
@@ -411,11 +411,7 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 					assert(SCORE_MIN <= move->score && move->score <= SCORE_MAX);
 					search_restore_midgame(search, move->x, &eval0);
 					search->board = board0;
-					if (log_is_open(&search_log)) {
-						lock(&search_log.lock);
-						show_current_move(search_log.f, search, move, alpha, beta, false);
-						unlock(&search_log.lock);
-					}
+					log_current_move(&search_log, search, move, alpha, beta, false);
 					node_update(&node, move);
 					assert(SCORE_MIN <= node.bestscore && node.bestscore <= SCORE_MAX);
 				}

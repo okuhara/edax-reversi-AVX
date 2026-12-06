@@ -267,7 +267,7 @@ void search_share_clock(const long long, const long long, const int, const int, 
 void search_update_speed(Search*);
 void pv_debug(Search*, const Move*, FILE*);
 int search_get_pv_cost(Search*);
-void show_current_move(FILE *f, Search*, const Move*, const int, const int, const bool);
+void log_current_move(Log*, Search*, const Move*, const int, const int, const bool);
 int search_bound(const Search*, int);
 
 #ifndef search_set_state
