@@ -905,7 +905,7 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 				Hash *localhash = search->thread_hash.hash + (hash_code & search->thread_hash.hash_mask);
 				vBoard hashboard = { search->board };
 				vhash_get_or_reset_local(localhash, hashboard);
-				hash_store_local(localhash, alpha, beta, node.bestscore, node.bestmove);
+				hash_update_local(localhash, alpha, beta, node.bestscore, node.bestmove);
 			}
 
 		} else {

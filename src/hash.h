@@ -98,8 +98,8 @@ void hash_store(HashTable*, const Board *, const unsigned long long, HashStoreDa
 	bool hash_get_or_reset_local(Hash*, Board*);
 	#define vhash_get_or_reset_local(hash,vboard)	hash_get_or_reset_local((hash), &(vboard).bb)
 #endif
-void hash_store_local(Hash*, int, int, int, int);
-void hash_store_shallow(Hash*, int, int);
+void hash_update_local(Hash*, int, int, int, int);
+void hash_update_shallow(Hash*, int, int);
 void hash_force(HashTable*, const Board *, const unsigned long long, HashStoreData *);
 bool hash_get(HashTable*, const Board *, const unsigned long long, HashData *);
 bool hash_get_from_board(HashTable*, const Board *, HashData *);

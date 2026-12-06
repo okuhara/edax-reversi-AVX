@@ -823,7 +823,7 @@ bool hash_get_or_reset_local(Hash *hash, Board *board)
  * @param score  Best score found.
  * @param move   Best move found.
  */
-void hash_store_local(Hash *hash, int alpha, int beta, int score, int move)
+void hash_update_local(Hash *hash, int alpha, int beta, int score, int move)
 {
 	if (score < beta && score < hash->data.upper) hash->data.upper = score;
 	if (score > alpha) {
@@ -839,7 +839,7 @@ void hash_store_local(Hash *hash, int alpha, int beta, int score, int move)
  * @param alpha  Alpha bound when calling the ZWS function.
  * @param score  Best score found.
  */
-void hash_store_shallow(Hash *hash, int alpha, int score)
+void hash_update_shallow(Hash *hash, int alpha, int score)
 {
 	if (score <= alpha) {
 		if (score < hash->data.upper) hash->data.upper = score;

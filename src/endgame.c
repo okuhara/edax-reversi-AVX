@@ -492,7 +492,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 					Hash *hash_entry4 = search->thread_hash4.hash + (board_get_hash_code(&hashboard4.bb) & search->thread_hash4.hash_mask);
 					if (!(vhash_get_or_reset_local(hash_entry4, hashboard4) && search_TC_NWS_local(&hash_entry4->data, alpha, ofssolid4, &score)))
 						score = search_solve_4(search, alpha);
-					hash_store_shallow(hash_entry4, alpha - ofssolid4, score - ofssolid4);
+					hash_update_shallow(hash_entry4, alpha - ofssolid4, score - ofssolid4);
 #else
 					score = search_solve_4(search, alpha);
 #endif
@@ -540,7 +540,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	}
 cut4:
 #if ENDGAME_HASH56
-	hash_store_shallow(hash_entry56, alpha - ofssolid, bestscore - ofssolid);
+	hash_update_shallow(hash_entry56, alpha - ofssolid, bestscore - ofssolid);
 #endif
 	// search->board = board0.board;	// restore in caller
  	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
@@ -634,7 +634,7 @@ static int NWS_endgame_local(Search *search, const int alpha)
 		if (search_get_state(search) != RUNNING)	// (1%)
 			return alpha;
 
-		hash_store_local(hash_entry, alpha - ofssolid, alpha - ofssolid + 1, bestscore - ofssolid, bestmove);
+		hash_update_local(hash_entry, alpha - ofssolid, alpha - ofssolid + 1, bestscore - ofssolid, bestmove);
 
 	} else {	// (1%)
 		if (can_move(search->board.opponent, search->board.player)) { // pass
