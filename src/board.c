@@ -1151,14 +1151,14 @@ bool board_is_game_over(const Board *board)
  * @brief Check if pass or forced move.
  *
  * @param board board.
- * @return PASS or the forced move, otherwise NOMOVE.
+ * @return the forced move, PASS or GAMEOVER, otherwise NOMOVE.
  */
 int board_pass_or_forced_move(const Board *board)
 {
 	unsigned long long moves = board_get_moves(board);
 	if (moves == 0) {
-		if (can_move(board->opponent, board->player))
-			return PASS;
+		if (can_move(board->opponent, board->player)) return PASS;
+		else return GAMEOVER;
 	} else if ((moves & (moves - 1)) == 0)
 		return first_bit(moves);
 	return NOMOVE;

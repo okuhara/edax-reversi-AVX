@@ -92,18 +92,21 @@ bool is_pv_ok(Search *search, int bestmove, int search_depth)
 	board = search->board;
 
 	x = bestmove;
-	while (search_depth > 0 && x != NOMOVE) {
+	while (search_depth > 0 && x < NOMOVE) {
 		if (x != PASS) --search_depth;
 		board_get_move_flip(&board, x, &move);
 		board_update(&board, &move);
 
-		hash_code = board_get_hash_code(&board);
-		if (hash_get(&search->pv_table, &board, hash_code, &hash_data)
-		 || hash_get(&search->hash_table, &board, hash_code, &hash_data)) {
-			x = hash_data.move[0];
-		} else break;
-		if (hash_data.wl.c.depth < search_depth || hash_data.wl.c.selectivity < search->selectivity || hash_data.lower != hash_data.upper) return false;
-		if (x == NOMOVE && !board_is_game_over(&board)) return false;
+		x = board_pass_or_forced_move(&board);
+		if (x == NOMOVE) {
+			hash_code = board_get_hash_code(&board);
+			if (hash_get(&search->pv_table, &board, hash_code, &hash_data)
+			 || hash_get(&search->hash_table, &board, hash_code, &hash_data)) {
+				x = hash_data.move[0];
+			} else break;
+			if (hash_data.wl.c.depth < search_depth || hash_data.wl.c.selectivity < search->selectivity || hash_data.lower != hash_data.upper) return false;
+			if (x == NOMOVE) return false;
+		}
 	}
 	return true;
 }
@@ -186,7 +189,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 	guess_pv = (search->options.guess_pv && depth == search->eval.n_empties && (bestmove->score <= alpha || bestmove->score >= beta));
 	fail_low = (bestmove->score <= alpha);
 
-	while (x != NOMOVE) {
+	while (x < NOMOVE) {
 		board_get_move_flip(&board, x, &move);
 		if (board_check_move(&board, &move)) {
 			board_update(&board, &move);
