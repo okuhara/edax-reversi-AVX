@@ -53,7 +53,7 @@ void pv_debug(Search *search, const Move *bestmove, FILE *f)
 	if (hash_get_from_board(&search->pv_table, &board, &hash_data)) {
 		fprintf(f, ":%02d@%d%%[%+03d,%+03d]; ", hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent, hash_data.lower, hash_data.upper);
 	}
-	while (x != NOMOVE) {
+	while (x < NOMOVE) {
 		board_get_move_flip(&board, x, &move);
 		board_update(&board, &move);
 		player ^= 1;
@@ -65,7 +65,11 @@ void pv_debug(Search *search, const Move *bestmove, FILE *f)
 		} else if (hash_get(&search->hash_table, &board, hash_code, &hash_data)) {
 			x = hash_data.move[0];
 			fprintf(f, "{%s}:%2d@%d%%[%+03d,%+03d]; ", move_to_string(x, player, s), hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent, hash_data.lower, hash_data.upper);
-		} else x = NOMOVE;
+		} else {
+			x = board_pass_or_forced_move(&board);
+			if (x < NOMOVE)
+				fprintf(f, "(%s); ", move_to_string(x, player, s));
+		}
 	}
 	fputc('\n', f);
 	fflush(f);
@@ -229,7 +233,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 			fprintf(search_log.f, "; nodes = %lld N;", result->n_nodes);
 			if (result->time > 0) fprintf(search_log.f, " speed = %9.0f Nps", 1000.0 * result->n_nodes / result->time);
 			fprintf(search_log.f, "\n%2d>   pv = ", search->id);
-			line_print(&result->pv, result->pv.n_moves * 3, " ", search_log.f);
+			line_print(&result->pv, (result->pv.n_moves + 1) * 3, " ", search_log.f);
 			fprintf(search_log.f, "\n%2d>   pv-debug = ", search->id);
 			pv_debug(search, bestmove, search_log.f);
 		unlock(&search_log.lock);
