@@ -359,11 +359,9 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
  * weight of the evaluation in the move sorting: right shifts of options.sort_eval_shift (search-b), or 2,1,0 (those of
  * Edax 4.5.5) in an exact search to the end
  */
-static inline int sort_eval_weight(const int i, const bool exact)
+static inline int sort_eval_weight(const int eval, const int i, const int eval_shift[3])
 {
-	static const int shift_exact[3] = {2, 1, 0};
-	const int s = exact ? shift_exact[i] : options.sort_eval_shift[i];
-	return s >= 0 ? (w_eval >> s) : (w_eval << -s);
+	return (eval * 16) >> (eval_shift[i] + 4);	// options.sort_eval_shift[i] = -4 .. 30
 }
 
 /**
@@ -398,20 +396,22 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 		 9,  9,  9,  9,  9,  9,  9,  9,
 		 9,  9,  9,  9,  9,  9,  9,  9
 	};
+	static const int shift_exact[3] = {2, 1, 0};
 	Move *move;
-	int	sort_depth, min_depth, sort_alpha, score, empties, parity_weight;
+	int sort_depth, sort_alpha, score, parity_weight;
 	unsigned long long moves;
 	HashData dummy;
 	Eval eval0;
 	Board board0;
 
-	empties = search->eval.n_empties;
+	const int empties = search->eval.n_empties;
 	// min_depth = 9;
 	// if (empties <= 27) min_depth += (30 - empties) / 3;
-	min_depth = min_depth_table[empties];
+	int min_depth = min_depth_table[empties];
 	// an exact search to the end sorts as Edax 4.5.5 (search-b sorts the other searches): its depth here is up to 3
 	// lower than the empties (options.inc_sort_depth), the probcut searches are shallower
 	const bool exact = (depth + 3 >= empties && search->selectivity >= NO_SELECTIVITY);
+	const int *eval_shift = exact ? shift_exact : options.sort_eval_shift;
 	if (!exact && options.sort_min_depth > 0 && min_depth == 9) min_depth = options.sort_min_depth; // (search-b: the sorting with an evaluation from a lower depth)
 
 	if (depth >= min_depth) {
@@ -453,19 +453,19 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 				score += get_edge_stability(search->board.opponent, search->board.player) * w_edge_stability; // edge stability
 				switch (sort_depth) {
 				case 0:
-					score += (SCORE_MAX - search_eval_0(search)) * sort_eval_weight(0, exact);	// 1 level score bonus
+					score += sort_eval_weight((SCORE_MAX - search_eval_0(search)) * w_eval, 0, eval_shift);	// 1 level score bonus
 					break;
 				case 1:
-					score += (SCORE_MAX + search_eval_1(search, sort_alpha, SCORE_MAX, moves)) * sort_eval_weight(1, exact);	// 2 level score bonus
+					score += sort_eval_weight((SCORE_MAX + search_eval_1(search, sort_alpha, SCORE_MAX, moves)) * w_eval, 1, eval_shift);	// 2 level score bonus
 					break;
 				case 2:
-					score += (SCORE_MAX - search_eval_2(search, SCORE_MIN, -sort_alpha, moves)) * sort_eval_weight(1, exact);	// 3 level score bonus
+					score += sort_eval_weight((SCORE_MAX - search_eval_2(search, SCORE_MIN, -sort_alpha, moves)) * w_eval, 1, eval_shift);	// 3 level score bonus
 					break;
 				default:	// 3 to 6
 					if (hash_get_from_board(&search->hash_table, &search->board, &dummy)) score += w_hash;	// bonus if the position leads to a position stored in the hash-table
 					// org_selectivity = search->selectivity;
 					// search->selectivity = NO_SELECTIVITY;	// No probcut in PVS_shallow
-					score += ((SCORE_MAX - PVS_shallow(search, SCORE_MIN, -sort_alpha, sort_depth))) * sort_eval_weight(2, exact);	// > 3 level bonus
+					score += sort_eval_weight(((SCORE_MAX - PVS_shallow(search, SCORE_MIN, -sort_alpha, sort_depth))) * w_eval, 2, eval_shift);	// > 3 level bonus
 					// search->selectivity = org_selectivity;
 					break;
 				}
