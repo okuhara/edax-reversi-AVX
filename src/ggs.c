@@ -45,7 +45,7 @@
 
 /** Text (set of lines) representation */
 typedef struct Text {
-	char** line;       /**< array of lines */
+	const char** line; /**< array of lines */
 	int n_lines;       /**< number of lines */
 } Text;
 
@@ -223,7 +223,7 @@ static void text_free(Text *text)
 	int i;
 
 	for (i = 0; i < text->n_lines; ++i) {
-		free(text->line[i]);
+		free((void *) text->line[i]);
 	}
 	free(text->line);
 	text_init(text);

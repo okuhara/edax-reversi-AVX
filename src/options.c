@@ -39,7 +39,7 @@ Options options = {
 	true, // transgress cassio
 
 	TIME_MAX, // infinite time
-	24, // default level
+	21, // default level
 	EDAX_FIXED_LEVEL, // play-type
 	-1, // depth
 	-1, // selectivity
@@ -712,8 +712,6 @@ void options_bound(void)
 
 	BOUND(options.alpha, SCORE_MIN, SCORE_MAX, "alpha");
 	BOUND(options.beta, SCORE_MIN, SCORE_MAX, "beta");
-
-	BOUND(options.probcut_d, 0.05, 0.45, "probcut_d");
 
 	BOUND(options.speed, 1e5, 1e12, "speed");
 

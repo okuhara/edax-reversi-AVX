@@ -381,7 +381,9 @@ static void engine_close(Search *search)
 	// in case nothing have been sent yet...
 	if (*last_line_sent == '\0' && search_get_state(search) == RUNNING) engine_observer(search->result);
 
-	search_set_state(search, STOP_END);
+	spin_lock(&search->spin);
+	if (search->stop == RUNNING) search->stop = STOP_END;
+	spin_unlock(&search->spin);
 }
 
 /**
@@ -537,7 +539,7 @@ void engine_feed_hash(void *v, Board *board, int lower, int upper, const int dep
  */
 void engine_empty_hash(void *v)
 {
-	Engine *engine = (Engine*) v;
+	Engine *const engine = (Engine*) v;
 
 	if (engine && engine->search) {
 		cassio_debug("clear the hash-table.\n");
@@ -556,8 +558,8 @@ void engine_empty_hash(void *v)
  */
 static bool skip_search(Engine *engine, int *old_score)
 {
-	Search *search = engine->search;
-	MoveList *movelist = &search->movelist;
+	Search *const search = engine->search;
+	MoveList *const movelist = &search->movelist;
 	HashData hash_data;
 	Move *bestmove;
 	int alpha = options.alpha;
@@ -620,8 +622,8 @@ static bool skip_search(Engine *engine, int *old_score)
  */
 double engine_midgame_search(void *v, const char *position, const double alpha, const double beta, const int depth, const int precision)
 {
-	Engine *engine = (Engine*) v;
-	Search *search = engine->search;
+	Engine *const engine = (Engine*) v;
+	Search *const search = engine->search;
 	Board board;
 	int player;
 	int old_score;
@@ -665,8 +667,8 @@ double engine_midgame_search(void *v, const char *position, const double alpha, 
  */
 int engine_endgame_search(void *v, const char *position, const int  alpha, const int beta, const int precision)
 {
-	Engine *engine = (Engine*) v;
-	Search *search = engine->search;
+	Engine *const engine = (Engine*) v;
+	Search *const search = engine->search;
 	Board board;
 	int player;
 	int old_score;
@@ -677,13 +679,15 @@ int engine_endgame_search(void *v, const char *position, const int  alpha, const
 		return -SCORE_INF;
 	}
 
-	engine->is_searching = true;
 	player = board_set(&board, position);
 	depth = board_count_empties(&board);
 
 	old_score = engine_open(search, &board, player, alpha, beta, depth, precision);
 
-	if (skip_search(engine, &old_score)) {
+	ybwc_store(&engine->is_searching, true);
+	if (ybwc_load(&engine->stop_pending)) {
+		search_stop_all(search, STOP_ON_DEMAND);
+	} else if (skip_search(engine, &old_score)) {
 	} else if (is_position_new(engine, &board)) {
 		cassio_debug("iterative deepening.\n");
 		iterative_deepening(search, options.alpha, options.beta);
@@ -693,7 +697,7 @@ int engine_endgame_search(void *v, const char *position, const int  alpha, const
 	}
 
 	engine_close(search);
-	engine->is_searching = false;
+	ybwc_store(&engine->is_searching, false);
 
 	return search->result->score;
 }
@@ -705,7 +709,7 @@ int engine_endgame_search(void *v, const char *position, const int  alpha, const
  */
 void engine_stop(void *v)
 {
-	Search *search = (Search*) v;
+	Search *const search = (Search*) v;
 	if (search == NULL) {
 		engine_send("ERROR: Engine need to be initialized.");
 		return;
@@ -719,7 +723,7 @@ void engine_stop(void *v)
 void engine_loop(void)
 {
 	char *cmd = NULL, *param = NULL;
-	Engine *engine = (Engine*) engine_init();
+	Engine *const engine = (Engine*) engine_init();
 
 	if (engine == NULL) {
 		engine_send("bye bye.");
@@ -736,11 +740,11 @@ void engine_loop(void)
 		if (cmd == NULL || *cmd == '\0') {
 
 		} else if (strcmp(cmd, "init") == 0) {
-			engine_send("ready.");
+			reply_ready = true;
 
 		} else if (strcmp(cmd, "get-version") == 0) {
 			engine_send("version: %s", EDAX_NAME);
-			engine_send("ready.");
+			reply_ready = true;
 
 		} else if (strcmp(cmd, "new-position") == 0) {
 			engine->last_position.n = 0;
@@ -818,7 +822,7 @@ void engine_loop(void)
 					}
 				}
 			}
-			engine_send("ready.");
+			reply_ready = true;
 
 		} else if (strcmp(cmd, "endgame-search") == 0) {
 			int alpha = -SCORE_INF, beta = SCORE_INF;
@@ -843,7 +847,7 @@ void engine_loop(void)
 					}
 				}
 			}
-			engine_send("ready.");
+			reply_ready = true;
 
 		// ERROR: unknown message
 		} else {
