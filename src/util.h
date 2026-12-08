@@ -529,4 +529,13 @@ typedef struct Log {
 	#define cpu_pause() ((void) 0)
 #endif
 
+/** ATOMIC */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+	#define C11_ATOMICS
+	#include <stdatomic.h>
+	#define	ATOMIC	_Atomic
+#else
+	#define	ATOMIC	volatile
+#endif
+
 #endif // EDAX_UTIL_H

@@ -30,7 +30,12 @@ struct Task;
  * fence. The end of a task (task->run) is written with a release and waited for with an acquire, so that
  * what the task did before is seen after the wait: plain loads and stores on x86, ldar/stlr on arm64.
  */
-#if defined(__GNUC__) || defined(__clang__)
+#ifdef C11_ATOMICS
+	#define	ybwc_load(p)	atomic_load_explicit((p), memory_order_relaxed)
+	#define	ybwc_store(p, v)	atomic_store_explicit((p), (v), memory_order_relaxed)
+	#define	ybwc_load_acquire(p)	atomic_load_explicit((p), memory_order_acquire)
+	#define	ybwc_store_release(p, v)	atomic_store_explicit((p), (v), memory_order_release)
+#elif defined(__GNUC__) || defined(__clang__)
 	#define	ybwc_load(p)	__atomic_load_n((p), __ATOMIC_RELAXED)
 	#define	ybwc_store(p, v)	__atomic_store_n((p), (v), __ATOMIC_RELAXED)
 	#define	ybwc_load_acquire(p)	__atomic_load_n((p), __ATOMIC_ACQUIRE)
@@ -54,13 +59,13 @@ struct Task;
  */
 typedef struct Task {
 	volatile bool loop;          /**< loop flag */
-	volatile bool run;           /**< run flag */
-	volatile bool is_helping;    /**< is helping */
+	ATOMIC bool run;             /**< run flag */
+	ATOMIC bool is_helping;      /**< is helping */
 	struct Search *search;       /**< search data */
 	struct Node *node;           /**< node splitted */
 	struct Move *move;           /**< move to search */
-	volatile int lazy_depth;     /**< lazy helper (search-b): depth searched at the root (0: a split) */
-	volatile int lazy_sel;       /**< lazy helper: first selectivity of a helper of the iterative selectivity (-1: deepening) */
+	ATOMIC int lazy_depth;       /**< lazy helper (search-b): depth searched at the root (0: a split) */
+	ATOMIC int lazy_sel;         /**< lazy helper: first selectivity of a helper of the iterative selectivity (-1: deepening) */
 	Thread thread;               /**< thread */
 	unsigned long long n_calls;  /**< call counter */
 	unsigned long long n_nodes;  /**< nodes counter */
@@ -76,21 +81,21 @@ typedef struct Task {
 typedef struct Node {
 	volatile int bestmove;       /**< bestmove */
 	volatile int bestscore;      /**< bestscore */
-	volatile int alpha;          /**< alpha lower bound */
+	ATOMIC int alpha;            /**< alpha lower bound */
 	int beta;                    /**< beta upper bound (is constant after initialisation) */
 	bool pv_node;                /**< pv_node */
 	bool ESC_done;               /**< enhanced SC is done */
-	volatile int n_slave;        /**< number of slaves splitted flag */
+	ATOMIC int n_slave;          /**< number of slaves splitted flag */
 	volatile bool stop_point;    /**< stop point flag */
-	volatile bool is_helping;    /**< waiting flag */
-	volatile bool is_waiting;    /**< waiting flag */
+	ATOMIC bool is_helping;      /**< waiting flag */
+	ATOMIC bool is_waiting;      /**< waiting flag */
 	int depth;                   /**< depth */
 	struct Search *search;       /**< master search structure */
 	struct Search *slave[SPLIT_MAX_SLAVES]; /**< slave search structure */
 	struct Node *parent;         /**< master node */
 	struct Move *move;           /**< move to search */
-	volatile int n_moves_done;   /**< search done */
-	volatile int n_moves_todo;   /**< search todo */
+	ATOMIC int n_moves_done;     /**< search done */
+	ATOMIC int n_moves_todo;     /**< search todo */
 	Task help;                   /**< helper task */
 	Lock lock;                   /**< mutex */
 	Condition cond;              /**< condition variable */

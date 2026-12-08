@@ -50,7 +50,7 @@ static bool lib_is_started = false;
 static struct {
 	Lock lock;
 	LibedaxBenchResult *result;
-	volatile bool stop;                  /**< edax_stop was called during the bench */
+	ATOMIC bool stop;                  /**< edax_stop was called during the bench */
 } lib_bench;
 
 /**

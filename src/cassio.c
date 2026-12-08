@@ -48,8 +48,8 @@ typedef struct Engine {
 		Board board[ENGINE_N_POSITION];    /** Last position */
 		int n;               /** # of last position */
 	} last_position;
-	volatile bool is_searching;
-	volatile bool stop_pending;
+	ATOMIC bool is_searching;
+	ATOMIC bool stop_pending;
 } Engine;
 
 

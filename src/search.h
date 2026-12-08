@@ -60,13 +60,6 @@ extern struct Level {
 	unsigned char selectivity;   /** search selectivity level */
 } LEVEL[61][61];
 
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
-	#include <stdatomic.h>
-	#define	ATOMIC	_Atomic
-#else
-	#define	ATOMIC	volatile
-#endif
-
 /** search state */
 typedef struct Search {
 	Board board;                                  /**< othello board (16) */
@@ -140,8 +133,8 @@ typedef struct Search {
 	Result *result;                               /**< shared result */
 
 	void (*observer)(Result*);                    /**< call back function to print search result */
-	const volatile bool *stop_pending;            /**< set: search_run() takes the least time (a stop that came before it began), or NULL */
-	const volatile bool *cancel_pending;          /**< when set, do not start a cancelled library search */
+	const ATOMIC bool *stop_pending;              /**< set: search_run() takes the least time (a stop that came before it began), or NULL */
+	const ATOMIC bool *cancel_pending;            /**< when set, do not start a cancelled library search */
 
 	/* search-b: after the fields of v4.5.5-nikque.32 */
 	unsigned char pv_dev[GAME_SIZE];              /**< moves off the principal variation from the root (search-b, probcut) */
@@ -243,16 +236,11 @@ void* search_run(void*);
 int search_guess(Search*, const Board*);
 void search_stop_all(Search*, const Stop);
 
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
-	#define	search_set_state(search,stp)	atomic_store_explicit(&(search)->stop, (stp), memory_order_release)
-	#define	search_get_state(search)	atomic_load_explicit(&(search)->stop, memory_order_acquire)
-#else
-	#define search_set_state(search, stp)	ybwc_store_release(&(search)->stop, (stp))
-  #if defined(__GNUC__) || defined(__clang__) || defined(_M_IX86) || defined(_M_X64)
+#define search_set_state(search, stp)	ybwc_store_release(&(search)->stop, (stp))
+#if defined(C11_ATOMICS) || defined(__GNUC__) || defined(__clang__) || defined(_M_IX86) || defined(_M_X64)
 	#define	search_get_state(search)	ybwc_load_acquire(&(search)->stop)
-  #else
+#else
 	static inline Stop search_get_state(const Search *search) { const Stop v = search->stop; MemoryBarrier(); return v; }
-  #endif
 #endif
 
 void search_observer(Result*);
