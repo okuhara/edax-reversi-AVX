@@ -63,12 +63,9 @@ extern struct Level {
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
 	#include <stdatomic.h>
 	#define	ATOMIC	_Atomic
-	#define	search_set_state(search,stp)	atomic_store_explicit(&(search)->stop, (stp), memory_order_release)
-	#define search_get_state(search)	atomic_load_explicit(&(search)->stop, memory_order_acquire)
 #else
 	#define	ATOMIC	volatile
 #endif
-
 
 /** search state */
 typedef struct Search {
@@ -246,6 +243,18 @@ void* search_run(void*);
 int search_guess(Search*, const Board*);
 void search_stop_all(Search*, const Stop);
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
+	#define	search_set_state(search,stp)	atomic_store_explicit(&(search)->stop, (stp), memory_order_release)
+	#define	search_get_state(search)	atomic_load_explicit(&(search)->stop, memory_order_acquire)
+#else
+	#define search_set_state(search, stp)	ybwc_store_release(&(search)->stop, (stp))
+  #if defined(__GNUC__) || defined(__clang__) || defined(_M_IX86) || defined(_M_X64)
+	#define	search_get_state(search)	ybwc_load_acquire(&(search)->stop)
+  #else
+	static inline Stop search_get_state(const Search *search) { const Stop v = search->stop; MemoryBarrier(); return v; }
+  #endif
+#endif
+
 void search_observer(Result*);
 void search_set_observer(Search*, void (*Observer)(Result*));
 
@@ -260,16 +269,6 @@ void pv_debug(Search*, const Move*, FILE*);
 int search_get_pv_cost(Search*);
 void log_current_move(Log*, Search*, const Move*, const int, const int, const bool);
 int search_bound(const Search*, int);
-
-#ifndef search_set_state
-  #ifdef INTEGER_NOT_ATOMIC	// practically load/store an integer is atomic on all CPUs.
-	void search_set_state(Search*, const Stop);
-	Stop search_get_state(Search*);
-  #else
-	#define	search_set_state(search,stp)	((search)->stop = (stp))
-	#define search_get_state(search)	((search)->stop)
-  #endif
-#endif
 
 #if defined(hasSSE2) || defined(__ARM_NEON) || defined(USE_GAS_X86) || defined(USE_MSVC_X86) || defined(ANDROID)
   #ifdef __AVX2__

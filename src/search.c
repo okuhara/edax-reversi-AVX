@@ -1774,7 +1774,7 @@ void search_stop_all(Search *search, const Stop stop)
  * @param search Search.
  * @param stop State.
  */
-#ifndef search_set_state
+#ifndef search_set_state	// (Never)
 void search_set_state(Search *search, const Stop stop)
 {
 	spin_lock(&search->spin);
