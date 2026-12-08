@@ -540,6 +540,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	}
 cut4:
 #if ENDGAME_HASH56
+	assert(board_equal(&hashboard.bb, &hash_entry56->board));
 	hash_update_shallow(hash_entry56, alpha - ofssolid, bestscore - ofssolid);
 #endif
 	// search->board = board0.board;	// restore in caller
@@ -634,6 +635,7 @@ static int NWS_endgame_local(Search *search, const int alpha)
 		if (search_get_state(search) != RUNNING)	// (1%)
 			return alpha;
 
+		assert(board_equal(&hashboard.bb, &hash_entry->board));
 		hash_update_local(hash_entry, alpha - ofssolid, alpha - ofssolid + 1, bestscore - ofssolid, bestmove);
 
 	} else {	// (1%)
