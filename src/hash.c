@@ -805,7 +805,7 @@ bool hash_get_or_reset_local(Hash *hash, Board *board)
 #endif
 	hash->data.upper = SCORE_MAX;
 	hash->data.lower = SCORE_MIN;
-	hash->data.move[0] = NOMOVE;
+	hash->data.move[0] = hash->data.move[1] = NOMOVE;
 	return false;
 }
 
