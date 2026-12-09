@@ -463,33 +463,30 @@ void search_set_hash_size(Search *search, const int bits)
 void search_alloc_thread_hash(Search *search)
 {
 	Hash *base;
-	size_t totalsize = (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH) * sizeof (Hash);
+	size_t totalsize = (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
 	search->pv_dev[0] = 0;
 #if ENDGAME_HASH56
-	totalsize += (1 << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1) * sizeof (Hash);
+	totalsize += (1 << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
 #endif
 #if ENDGAME_HASH4
-	totalsize += (1 << THREAD_LOCAL_HASH4_SIZE) * sizeof (Hash);
+	totalsize += (1 << THREAD_LOCAL_HASH4_SIZE);
 #endif
-	search->thread_hash.hash = base = mm_malloc(totalsize);
+	search->thread_hash.hash = base = mm_malloc(totalsize * sizeof (Hash));
 	if (base == NULL) {
 		fatal_error("Cannot allocate a thread hash\n");
 	}
 	search->thread_hash.hash_mask = (1u << THREAD_LOCAL_HASH_SIZE) - 1;
-	search->thread_hash.n_hash = (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
-	hash_cleanup(&search->thread_hash);	// read directly by NWS_endgame_local(), so really cleared
+	search->thread_hash.n_hash = totalsize;	// for all local hash tables; used in hash_cleanup only
+	hash_cleanup(&search->thread_hash);
 	base += (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
 #if ENDGAME_HASH56
 	search->thread_hash56.hash = base;
 	search->thread_hash56.hash_mask = (1u << THREAD_LOCAL_HASH56_SIZE) - 1;
-	search->thread_hash56.n_hash = (1u << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
-	hash_cleanup(&search->thread_hash56);
 	base += (1u << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
 #endif
 #if ENDGAME_HASH4
 	search->thread_hash4.hash = base;
 	search->thread_hash4.hash_mask = (1u << THREAD_LOCAL_HASH4_SIZE) - 1;
-	search->thread_hash4.n_hash = 1u << THREAD_LOCAL_HASH4_SIZE;
 	hash_cleanup(&search->thread_hash4);
 #endif
 }

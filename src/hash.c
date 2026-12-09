@@ -385,17 +385,17 @@ static void hash_update(Hash *hash, HashStoreData *storedata)
 static void hash_reset(Hash *hash, HashStoreData *storedata)
 {
 	if (hash->data.draft.us.selectivity_depth == storedata->data.draft.us.selectivity_depth) {
+		hash->data.draft.us.date_cost = storedata->data.draft.us.date_cost;
 		if (hash->data.rec.bounds.lower < storedata->data.rec.bounds.lower)
 			hash->data.rec.bounds.lower = storedata->data.rec.bounds.lower;
 		if (hash->data.rec.bounds.upper > storedata->data.rec.bounds.upper)
 			hash->data.rec.bounds.upper = storedata->data.rec.bounds.upper;
+		if (storedata->data.rec.move[0] != storedata->data.rec.move[0]) {
+			hash->data.rec.move[1] = hash->data.rec.move[0];
+			hash->data.rec.move[0] = storedata->data.rec.move[0];
+		}
 	} else {
-		hash->data.rec.bounds = storedata->data.rec.bounds;
-	}
-	hash->data.draft = storedata->data.draft;
-	if (storedata->data.rec.move[0] != storedata->data.move[0]) {
-		hash->data.rec.move[1] = hash->data.rec.move[0];
-		hash->data.rec.move[0] = storedata->data.rec.move[0];
+		hash->data = storedata->data;
 	}
 }
 
