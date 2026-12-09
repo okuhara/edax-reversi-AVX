@@ -449,8 +449,8 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 	}
 
 #if ENDGAME_HASH56
-	hash_entry56 = search->thread_hash56.hash + (1u << THREAD_LOCAL_HASH56_SIZE) * (search->eval.n_empties - 5)
-		+ (board_get_hash_code(&hashboard.bb) & search->thread_hash56.hash_mask);
+	hash_entry56 = search->thread_hash56 + (1u << THREAD_LOCAL_HASH56_SIZE) * (search->eval.n_empties - 5)
+		+ (board_get_hash_code(&hashboard.bb) & ((1u << THREAD_LOCAL_HASH56_SIZE) - 1));
 	if (vhash_get_or_reset_local(hash_entry56, hashboard))
 		if (search_TC_NWS_local(&hash_entry56->data, alpha, ofssolid, &score)) return score;
 #endif
@@ -489,7 +489,7 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
   #else
 					const int ofssolid4 = 0;
   #endif
-					Hash *hash_entry4 = search->thread_hash4.hash + (board_get_hash_code(&hashboard4.bb) & search->thread_hash4.hash_mask);
+					Hash *hash_entry4 = search->thread_hash4 + (board_get_hash_code(&hashboard4.bb) & ((1u << THREAD_LOCAL_HASH4_SIZE) - 1));
 					if (!(vhash_get_or_reset_local(hash_entry4, hashboard4) && search_TC_NWS_local(&hash_entry4->data, alpha, ofssolid4, &score)))
 						score = search_solve_4(search, alpha);
 					hash_update_shallow(hash_entry4, alpha - ofssolid4, score - ofssolid4);
@@ -593,7 +593,7 @@ static int NWS_endgame_local(Search *search, const int alpha)
 		// hash_get(&search->thread_hash, &hashboard.bb, hash_code, &hash_data.data)
 		unsigned char hashmove[2] = { NOMOVE, NOMOVE };
 		Hash *hash_entry = search->thread_hash.hash + (1u << THREAD_LOCAL_HASH_SIZE) * (search->eval.n_empties - DEPTH_TO_SHALLOW_SEARCH - 1)
-			+ (board_get_hash_code(&hashboard.bb) & search->thread_hash.hash_mask);
+			+ (board_get_hash_code(&hashboard.bb) & ((1u << THREAD_LOCAL_HASH_SIZE) - 1));
 		if (vhash_get_or_reset_local(hash_entry, hashboard)) {	// (6%)
 			hashmove[0] = hash_entry->data.rec.move[0];
 			if (search_TC_NWS_local(&hash_entry->data, alpha, ofssolid, &score)) return score;

@@ -871,7 +871,7 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 
 			// lacal hash (main thread only)
 			if (search->eval.n_empties <= depth && depth <= DEPTH_TO_USE_LOCAL_HASH && depth > DEPTH_TO_SHALLOW_SEARCH) {
-				Hash *localhash = search->thread_hash.hash + (hash_code & search->thread_hash.hash_mask);
+				Hash *localhash = search->thread_hash.hash + (hash_code & ((1u << THREAD_LOCAL_HASH_SIZE) - 1));
 				vBoard hashboard = { search->board };
 				vhash_get_or_reset_local(localhash, hashboard);
 				hash_update_local(localhash, alpha, beta, node.bestscore, node.bestmove);

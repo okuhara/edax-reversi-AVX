@@ -475,19 +475,15 @@ void search_alloc_thread_hash(Search *search)
 	if (base == NULL) {
 		fatal_error("Cannot allocate a thread hash\n");
 	}
-	search->thread_hash.hash_mask = (1u << THREAD_LOCAL_HASH_SIZE) - 1;
 	search->thread_hash.n_hash = totalsize;	// for all local hash tables; used in hash_cleanup only
 	hash_cleanup(&search->thread_hash);
 	base += (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
 #if ENDGAME_HASH56
-	search->thread_hash56.hash = base;
-	search->thread_hash56.hash_mask = (1u << THREAD_LOCAL_HASH56_SIZE) - 1;
+	search->thread_hash56 = base;
 	base += (1u << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
 #endif
 #if ENDGAME_HASH4
-	search->thread_hash4.hash = base;
-	search->thread_hash4.hash_mask = (1u << THREAD_LOCAL_HASH4_SIZE) - 1;
-	hash_cleanup(&search->thread_hash4);
+	search->thread_hash4 = base;
 #endif
 }
 
