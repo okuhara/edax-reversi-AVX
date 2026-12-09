@@ -215,9 +215,9 @@ static bool is_position_new(Engine *engine, Board *board)
 	cassio_debug("Position list: adding position %llx\n", board_get_hash_code(board));
 	engine->last_position.board[0] = *board;
 	engine->last_position.n = MIN(ENGINE_N_POSITION, engine->last_position.n + 1);
-	hash_clear(&engine->search->hash_table);
-	hash_clear(&engine->search->pv_table);
-	hash_clear(&engine->search->shallow_table);
+	hash_renew(&engine->search->hash_table);
+	hash_renew(&engine->search->pv_table);
+	hash_renew(&engine->search->shallow_table);
 
 	return true;
 }
@@ -304,9 +304,9 @@ static int engine_open(Search *search, const Board *board, const int player, con
 	search->child_nodes = 0;
 	search_time_init(search);
 	if (!search->options.keep_date) {
-		hash_clear(&search->hash_table);
-		hash_clear(&search->pv_table);
-		hash_clear(&search->shallow_table);
+		hash_renew(&search->hash_table);
+		hash_renew(&search->pv_table);
+		hash_renew(&search->shallow_table);
 	}
 
 	search->height = 0;
@@ -321,9 +321,9 @@ static int engine_open(Search *search, const Board *board, const int player, con
 		search_set_board(search, board, player);
 
 		if (hash_get_from_board(&search->pv_table, board, &hash_data)) {
-			if (hash_data.score.lower == -SCORE_INF && hash_data.score.upper < SCORE_INF) score = hash_data.score.upper;
-			else if (hash_data.score.upper == +SCORE_INF && hash_data.score.lower > -SCORE_INF) score = hash_data.score.lower;
-			else score = (hash_data.score.upper + hash_data.score.lower) / 2;
+			if (hash_data.rec.bounds.lower == -SCORE_INF && hash_data.rec.bounds.upper < SCORE_INF) score = hash_data.rec.bounds.upper;
+			else if (hash_data.rec.bounds.upper == +SCORE_INF && hash_data.rec.bounds.lower > -SCORE_INF) score = hash_data.rec.bounds.lower;
+			else score = (hash_data.rec.bounds.upper + hash_data.rec.bounds.lower) / 2;
 		}
 		if (!movelist_is_empty(&search->movelist)) {
 			movelist_evaluate(&search->movelist, search, &hash_data, options.alpha, depth);
@@ -450,9 +450,9 @@ void feed_all_hash_table(Search *search, Board *board, const int depth, const in
 	if (depth < 0) return;
 	hash_data.data.draft.c.depth = depth;
 	hash_data.data.draft.c.selectivity = selectivity;
-	hash_data.data.score.move[0] = move;
-	hash_data.data.score.lower = lower;
-	hash_data.data.score.upper = upper;
+	hash_data.data.rec.move[0] = move;
+	hash_data.data.rec.bounds.lower = lower;
+	hash_data.data.rec.bounds.upper = upper;
 	hash_feed(&search->hash_table, board, hash_code, &hash_data);
 	hash_feed(&search->pv_table, board, hash_code, &hash_data);
 }
@@ -573,19 +573,20 @@ static bool skip_search(Engine *engine, int *old_score)
 	if (hash_get(&search->pv_table, &search->board, hash_code, &hash_data)
 	|| hash_get(&search->hash_table, &search->board, hash_code, &hash_data)) {
 		// compute bounds
-		if (alpha < hash_data.score.lower) alpha = *old_score = hash_data.score.lower;
-		if (beta > hash_data.score.upper) beta = *old_score = hash_data.score.upper;
+		if (alpha < hash_data.rec.bounds.lower) alpha = *old_score = hash_data.rec.bounds.lower;
+		if (beta > hash_data.rec.bounds.upper) beta = *old_score = hash_data.rec.bounds.upper;
 		// skip search ?
 		if (hash_data.draft.c.depth >= search->depth && hash_data.draft.c.selectivity >= search->selectivity && alpha >= beta) {
-			if (hash_data.score.move[0] != NOMOVE) movelist_sort_bestmove(movelist, hash_data.score.move[0]);
-			else if (hash_data.score.lower > SCORE_MIN) return false;
+			if (hash_data.rec.move[0] != NOMOVE) movelist_sort_bestmove(movelist, hash_data.rec.move[0]);
+			else if (hash_data.rec.bounds.lower > SCORE_MIN) return false;
 			bestmove = movelist_first(movelist);
 			bestmove->score = *old_score;
 			record_best_move(search, bestmove, options.alpha, options.beta, search->depth);
 			bound =  search->result->bound + bestmove->x;
 
 			if (bound->lower != bound->upper || is_pv_ok(search, bestmove->x, search->depth)) {
-				cassio_debug("Edax skips the search. The position is already in the hash table: %s (%d, %d) ?\n", move_to_string(bestmove->x, search->player, s), hash_data.score.lower, hash_data.score.upper);
+				cassio_debug("Edax skips the search. The position is already in the hash table: %s (%d, %d) ?\n",
+					move_to_string(bestmove->x, search->player, s), hash_data.rec.bounds.lower, hash_data.rec.bounds.upper);
 				engine_observer(search->result);
 				return true;
 			} else {

@@ -432,7 +432,7 @@ static int NWS_shallow(Search *search, const int alpha, int depth, HashTable *ha
 			search->board = board0.bb;
 			if (score > bestscore) {
 				bestscore = score;
-				hash_data.data.score.move[0] = move->x;
+				hash_data.data.rec.move[0] = move->x;
 				if (score > alpha) break;
 			}
 		}
@@ -522,7 +522,7 @@ int PVS_shallow(Search *search, int alpha, int beta, int depth)
 		move = movelist_best(&movelist);
 		search_update_midgame(search, move);
 		bestscore = -PVS_shallow(search, -beta, -alpha, depth - 1);
-		hash_data.data.score.move[0] = move->x;
+		hash_data.data.rec.move[0] = move->x;
 		search_restore_midgame(search, move->x, &eval0);
 		search->board = board0;
 		lower = (bestscore > alpha) ? bestscore : alpha;
@@ -536,7 +536,7 @@ int PVS_shallow(Search *search, int alpha, int beta, int depth)
 			search->board = board0;
 			if (score > bestscore) {
 				bestscore = score;
-				hash_data.data.score.move[0] = move->x;
+				hash_data.data.rec.move[0] = move->x;
 			}
 		}
 
@@ -656,7 +656,7 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 
 		// sort the list of moves
 		if (movelist.n_moves > 1) {
-			if (hash_data.data.score.move[0] == NOMOVE) hash_get(&search->hash_table, &search->board, hash_code, &hash_data.data);
+			if (hash_data.data.rec.move[0] == NOMOVE) hash_get(&search->hash_table, &search->board, hash_code, &hash_data.data);
 			movelist_evaluate(&movelist, search, &hash_data.data, alpha, depth + options.inc_sort_depth[search->node_type[search->height]]);
 			movelist_sort(&movelist);
 		}
@@ -679,7 +679,7 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 			if (!node_split(&node, move)) {
 				search_update_midgame(search, move);
 				if (move != first_move) ++search->pv_dev[search->height];
-				const int r = options.lmr ? lmr_reduction(search, depth, node_move_rank(&node, move), move->x == hash_data.data.score.move[0]) : 0;
+				const int r = options.lmr ? lmr_reduction(search, depth, node_move_rank(&node, move), move->x == hash_data.data.rec.move[0]) : 0;
 				if (r) {
 					move->score = -NWS_midgame(search, ~alpha, depth - 1 - r, &node);
 					if (move->score > alpha && !search->stop) move->score = -NWS_midgame(search, ~alpha, depth - 1, &node);
@@ -699,7 +699,7 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 			else hash_data.data.draft.c.selectivity = search->selectivity;
 			hash_data.data.draft.c.depth = depth;
 			hash_data.data.draft.c.cost = last_bit(search->n_nodes + search->child_nodes - nodes_org);
-			hash_data.data.score.move[0] = node.bestmove;
+			hash_data.data.rec.move[0] = node.bestmove;
 			hash_data.alpha = alpha;
 			hash_data.beta = alpha + 1;
 			hash_data.newscore = node.bestscore;
@@ -803,7 +803,7 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 			if (!hash_get(&search->pv_table, &search->board, hash_code, &hash_data.data))
 				hash_get(&search->hash_table, &search->board, hash_code, &hash_data.data);
 
-			if (USE_IID && hash_data.data.score.move[0] == NOMOVE) {	// (unused)
+			if (USE_IID && hash_data.data.rec.move[0] == NOMOVE) {	// (unused)
 				if (depth == search->eval.n_empties) reduced_depth = depth - ITERATIVE_MIN_EMPTIES;
 				else reduced_depth = depth - 2;
 				if (reduced_depth >= 3) {
@@ -861,7 +861,7 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 			else	hash_data.data.draft.c.selectivity = search->selectivity;
 			hash_data.data.draft.c.depth = depth;
 			hash_data.data.draft.c.cost = last_bit(search_count_nodes(search) - nodes_org);
-			hash_data.data.score.move[0] = node.bestmove;
+			hash_data.data.rec.move[0] = node.bestmove;
 			hash_data.alpha = alpha;
 			hash_data.beta = beta;
 			hash_data.newscore = node.bestscore;

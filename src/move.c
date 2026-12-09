@@ -419,7 +419,7 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 		else	parity_weight = (empties < 30) ? w_high_parity : 0;
 
 		sort_depth = (depth - 15) / 3;
-		if (hash_data->score.upper < alpha) sort_depth -= 2;
+		if (hash_data->rec.bounds.upper < alpha) sort_depth -= 2;
 		if (empties >= 27) ++sort_depth;
 		if (sort_depth < 0) sort_depth = 0;
 		else if (sort_depth > 6) sort_depth = 6;
@@ -432,8 +432,8 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 		do {
 			// move_evaluate(move, search, hash_data, sort_alpha, sort_depth);
 			if (move_wipeout(move, &search->board)) score = (1 << 30);
-			else if (move->x == hash_data->score.move[0] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 29);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
-			else if (move->x == hash_data->score.move[1] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 28);
+			else if (move->x == hash_data->rec.move[0] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 29);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
+			else if (move->x == hash_data->rec.move[1] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 28);
 			else {
 				search_update_midgame(search, move);
 #ifdef __AVX2__
@@ -480,7 +480,7 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 		} while ((move = move->next));
 
 	} else	// sort_depth = -1
-		movelist_evaluate_fast(movelist, search, hash_data->score.move);
+		movelist_evaluate_fast(movelist, search, hash_data->rec.move);
 }
 
 /**
@@ -520,13 +520,13 @@ void movelist_sort_cost(MoveList *movelist, const HashData *hash_data)
 	hashmove0 = hashmove1 = NULL;
 	prev = &movelist->move[0];
 	while ((m = prev->next)) {
-		if (m->x == hash_data->score.move[0]) {
+		if (m->x == hash_data->rec.move[0]) {
 			hashmove0 = m;
 			prev->next = m->next;
 			if (hashmove1)
 				break;
 
-		} else if (m->x == hash_data->score.move[1]) {
+		} else if (m->x == hash_data->rec.move[1]) {
 			hashmove1 = m;
 			prev->next = m->next;
 			if (hashmove0)

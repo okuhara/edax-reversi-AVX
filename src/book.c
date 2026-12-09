@@ -2346,8 +2346,8 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
 			board_restore(board, m);
 		}
 
-		hash_data.data.score.lower = hash_data.data.score.upper = score;
-		hash_data.data.score.move[0] = move;
+		hash_data.data.rec.bounds.lower = hash_data.data.rec.bounds.upper = score;
+		hash_data.data.rec.move[0] = move;
 		hash_feed(&search->hash_table, board, hash_code, &hash_data);
 		if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
 	}

@@ -19,12 +19,14 @@
 #include <stdbool.h>
 #include <stdio.h>
 
-/** HashScore : search result stored in the hash table */
-typedef struct HashScore {
-	signed char lower;        /*!< lower bound of the position score */
-	signed char upper;        /*!< upper bound of the position score */
+/** HashRecord : search result stored in the hash table */
+typedef struct HashRecord {
+	struct {
+		signed char lower;        /*!< lower bound of the position score */
+		signed char upper;        /*!< upper bound of the position score */
+	} bounds;
 	unsigned char move[2];    /*!< best moves */
-} HashScore;
+} HashRecord;
 
 /** HashData : data stored in the hash table */
 typedef struct HashData {
@@ -54,7 +56,7 @@ typedef struct HashData {
 #endif
 		unsigned int	ui;      /*!< as writable level */
 	} draft;
-	HashScore	score;
+	HashRecord	rec;
 } HashData;
 
 /** Hash  : item stored in the hash table */
@@ -74,7 +76,6 @@ typedef struct HashTable {
 	unsigned int n_hash;          /*!< hash table size */
 	int n_lock;                   /*!< number of locks */
 	unsigned char date;           /*!< date */
-	unsigned char base;           /*!< entries dated before base are empty (lazy cleanup); stored date = date + base */
 } HashTable;
 
 /** HashStoreData : data to store */
@@ -91,8 +92,7 @@ typedef struct HashStoreData {
 void hash_move_init(void);
 void hash_init(HashTable*, const unsigned long long);
 void hash_cleanup(HashTable*);
-void hash_wipe(HashTable*);
-void hash_clear(HashTable*);
+void hash_renew(HashTable*);
 void hash_free(HashTable*);
 void hash_feed(HashTable*, const Board *, const unsigned long long, HashStoreData *);
 void hash_store(HashTable*, const Board *, const unsigned long long, HashStoreData *);

@@ -34,7 +34,7 @@
 
 /** HashData init value */
 const HashData HASH_DATA_INIT = {{{ 0, 0, 0, 0 }}, { -SCORE_INF, SCORE_INF, { NOMOVE, NOMOVE }}};
-static const HashScore HASH_SCORE_INIT = { -SCORE_INF, SCORE_INF, { NOMOVE, NOMOVE }};
+static const HashRecord HASH_RECORD_INIT = {{ SCORE_MIN, SCORE_MAX }, { NOMOVE, NOMOVE }};
 
 /**
  * @brief Initialise the hashtable.
@@ -75,7 +75,7 @@ void hash_init(HashTable *hash_table, const unsigned long long size)
 	}
 
 	hash_table->n_hash = hash_table->hash_mask + HASH_N_WAY;	// (4.5.5)
-	hash_wipe(hash_table);
+	hash_cleanup(hash_table);
 
 	hash_table->n_lock = 1 << (31 - lzcnt_u32(get_cpu_number() | 1) + 8);	// round down to 2 ^ n, then * 256
 	hash_table->lock_mask = hash_table->n_lock - 1;
@@ -89,44 +89,19 @@ void hash_init(HashTable *hash_table, const unsigned long long size)
 }
 
 /**
- * @brief Clear the hashtable.
- *
- * Make all hash table entries empty.
- * The entries are not rewritten: the table base date moves past
- * every stored date, and entries dated before the base are handled exactly as empty ones
- * (no match, lowest level). The memory is only wiped when the date range is used up.
- *
- * @param hash_table Hash table to clear.
- */
-void hash_cleanup(HashTable *hash_table)
-{
-	// newer than any stored date (hash_feed may store date 1 while date is 0)
-	const unsigned int next_base = hash_table->base + hash_table->date + 2;
-
-	assert(hash_table != NULL && hash_table->hash != NULL);
-	if (next_base <= 255 - 127) {	// room for dates up to 127 after the base
-		info("< cleaning hashtable (base %d) >\n", next_base);
-		hash_table->base = (unsigned char) next_base;
-		hash_table->date = 0;
-		return;
-	}
-	hash_wipe(hash_table);
-}
-
-/**
  * @brief Clear the hashtable memory.
  *
  * Set all hash table entries to zero.
  * @param hash_table Hash table to clear.
  */
-void hash_wipe(HashTable *hash_table)
+void hash_cleanup(HashTable *hash_table)
 {
 	unsigned int i = 0, imax = hash_table->n_hash;
 	Hash *pHash = hash_table->hash;
 
 	assert(hash_table != NULL && hash_table->hash != NULL);
 
-	info("[Cleaning hashtable]\n");
+	// info("[Cleaning hashtable]\n");	// called too many for local hash
 
   #if defined(hasSSE2) || defined(USE_MSVC_X86)
 	if (hasSSE2 && (sizeof(Hash) == 24) && (((size_t) pHash & 0x1f) == 0) && (imax > 7)) {
@@ -163,23 +138,19 @@ void hash_wipe(HashTable *hash_table)
 		pHash->data = HASH_DATA_INIT;
 	}
 	hash_table->date = 0;
-	hash_table->base = 0;
 }
 
 /**
- * @brief Clear the hashtable.
+ * @brief Renew the hashtable, making existing data older.
  *
  * Change the date of the hash table.
- * @param hash_table Hash table to clear.
+ * @param hash_table Hash table to renew.
  */
-void hash_clear(HashTable *hash_table)
+void hash_renew(HashTable *hash_table)
 {
 	assert(hash_table != NULL);
-
-	if (hash_table->date == 127) hash_cleanup(hash_table);
-	++hash_table->date;
-	info("[clearing hashtable -> date = %d]\n", hash_table->date);
-	assert(hash_table->date > 0 && hash_table->date <= 127);
+	++hash_table->date;	// wrap arrounds
+	info("[renew hashtable -> date = %d]\n", hash_table->date);
 }
 
 /**
@@ -214,83 +185,16 @@ inline unsigned int writeable_level(HashData *data)
 #endif
 }
 
-/** true if the entry was stored after the last cleanup (else it is empty). */
-#define	hash_is_live(hash_table, hash)	((hash)->data.draft.c.date >= (hash_table)->base)
-
-/*
- * The board and the date of an entry are read before the lock of the entry is taken (hash_get,
- * hash_exclude_move), so that the lock is only taken for an entry that may hold the position; the
- * entry is then read again under the lock, and only that second reading is used. These two fields
- * are read and written as relaxed atomics: on 64-bit processors they are the plain loads and stores,
- * with no fence. All the other fields are only read and written under the lock.
- */
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__SIZEOF_POINTER__) && (__SIZEOF_POINTER__ == 8)
-static inline unsigned long long hash_peek_u64(const unsigned long long *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
-static inline void hash_poke_u64(unsigned long long *p, const unsigned long long v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
-static inline unsigned char hash_peek_u8(const unsigned char *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
-static inline void hash_poke_u8(unsigned char *p, const unsigned char v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
-#else
-// (volatile: one load or store each time. A 64-bit value may be read in two halves on a 32-bit processor: the
-// test before the lock is then wrong for this reading only, and the test under the lock decides.)
-static inline unsigned long long hash_peek_u64(const unsigned long long *p) { return *(const volatile unsigned long long *) p; }
-static inline void hash_poke_u64(unsigned long long *p, const unsigned long long v) { *(volatile unsigned long long *) p = v; }
-static inline unsigned char hash_peek_u8(const unsigned char *p) { return *(const volatile unsigned char *) p; }
-static inline void hash_poke_u8(unsigned char *p, const unsigned char v) { *(volatile unsigned char *) p = v; }
-#endif
-
 /**
- * @brief Test, without the lock, if an entry may hold a board.
+ * @brief Level of an entry.
  *
  * @param hash_table Hash table.
  * @param hash Hash entry.
- * @param board Bitboard.
- * @return true if the entry looked like the board when it was read (to be tested again under the lock).
- */
-static inline bool hash_peek(const HashTable *hash_table, const Hash *hash, const Board *board)
-{
-	return hash_peek_u64(&hash->board.player) == board->player && hash_peek_u64(&hash->board.opponent) == board->opponent
-		&& hash_peek_u8(&hash->data.draft.c.date) >= hash_table->base;
-}
-
-/** Write the board of an entry (under its lock). */
-static inline void hash_put_board(Hash *hash, const Board *board)
-{
-	hash_poke_u64(&hash->board.player, board->player);
-	hash_poke_u64(&hash->board.opponent, board->opponent);
-}
-
-/** Write the date of an entry (under its lock). */
-static inline void hash_put_date(HashData *data, const unsigned char date)
-{
-	hash_poke_u8(&data->draft.c.date, date);
-}
-
-/** Write the level (depth, selectivity, cost, date) of an entry (under its lock). */
-static inline void hash_put_level(HashData *data, const HashData *from)
-{
-	data->draft.c.depth = from->draft.c.depth;
-	data->draft.c.selectivity = from->draft.c.selectivity;
-	data->draft.c.cost = from->draft.c.cost;
-	hash_put_date(data, from->draft.c.date);
-}
-
-/** Write all the data of an entry (under its lock). */
-static inline void hash_put_data(HashData *data, const HashData *from)
-{
-	data->score = from->score;
-	hash_put_level(data, from);
-}
-
-/**
- * @brief Level of an entry, as an eagerly cleaned table would have it.
- *
- * @param hash_table Hash table.
- * @param hash Hash entry.
- * @return level with the date relative to the base, 0 for an empty entry.
+ * @return level with the date relative to the hash table date.
  */
 static inline unsigned int entry_level(const HashTable *hash_table, Hash *hash)
 {
-	return hash_is_live(hash_table, hash) ? writeable_level(&hash->data) - ((unsigned int) hash_table->base << 24) : 0;
+	return writeable_level(&hash->data) - ((unsigned int)(hash_table->date + 1) << 24);
 }
 
 /**
@@ -327,11 +231,11 @@ static void data_update(HashData *data, HashStoreData *storedata)
 {
 	int score = storedata->newscore;
 
-	if (score < storedata->beta && score < data->score.upper) data->score.upper = (signed char) score;
-	if (score > storedata->alpha && score > data->score.lower) data->score.lower = (signed char) score;
-	if ((score > storedata->alpha || score == SCORE_MIN) && data->score.move[0] != storedata->data.score.move[0]) {
-		data->score.move[1] = data->score.move[0];
-		data->score.move[0] = storedata->data.score.move[0];
+	if (score < storedata->beta && score < data->rec.bounds.upper) data->rec.bounds.upper = score;
+	if (score > storedata->alpha && score > data->rec.bounds.lower) data->rec.bounds.lower = score;
+	if ((score > storedata->alpha || score == SCORE_MIN) && data->rec.move[0] != storedata->data.rec.move[0]) {
+		data->rec.move[1] = data->rec.move[0];
+		data->rec.move[0] = storedata->data.rec.move[0];
 	}
 	data->draft.c.cost = (unsigned char) MAX(storedata->data.draft.c.cost, data->draft.c.cost);
 	HASH_STATS(++statistics.n_hash_update;)
@@ -356,17 +260,17 @@ static void data_upgrade(HashData *data, HashStoreData *storedata)
 {
 	int score = storedata->newscore;
 
-	if (score < storedata->beta) data->score.upper = (signed char) score; else data->score.upper = SCORE_MAX;
-	if (score > storedata->alpha) data->score.lower = (signed char) score; else data->score.lower = SCORE_MIN;
-	if ((score > storedata->alpha || score == SCORE_MIN) && data->score.move[0] != storedata->data.score.move[0]) {
-		data->score.move[1] = data->score.move[0];
-		data->score.move[0] = storedata->data.score.move[0];
+	if (score < storedata->beta) data->rec.bounds.upper = score; else data->rec.bounds.upper = SCORE_MAX;
+	if (score > storedata->alpha) data->rec.bounds.lower = score; else data->rec.bounds.lower = SCORE_MIN;
+	if ((score > storedata->alpha || score == SCORE_MIN) && data->rec.move[0] != storedata->data.rec.move[0]) {
+		data->rec.move[1] = data->rec.move[0];
+		data->rec.move[0] = storedata->data.rec.move[0];
 	}
 	data->draft.us.selectivity_depth = storedata->data.draft.us.selectivity_depth;
 	data->draft.c.cost = (unsigned char) MAX(storedata->data.draft.c.cost, data->draft.c.cost);  // this may not work well in parallel search.
 	HASH_STATS(++statistics.n_hash_upgrade;)
 
-	assert(data->score.upper >= data->score.lower);
+	assert(data->rec.bounds.upper >= data->rec.bounds.lower);
 }
 
 /**
@@ -388,13 +292,12 @@ static void data_new(HashData *data, HashStoreData *storedata)
 {
 	int score = storedata->newscore;
 
-	if (score < storedata->beta) data->score.upper = (signed char) score; else data->score.upper = SCORE_MAX;
-	if (score > storedata->alpha) data->score.lower = (signed char) score; else data->score.lower = SCORE_MIN;
-	if (score > storedata->alpha || score == SCORE_MIN) data->score.move[0] = storedata->data.score.move[0];
-	else data->score.move[0] = NOMOVE;
-	data->score.move[1] = NOMOVE;
-	hash_put_level(data, &storedata->data);
-	assert(data->score.upper >= data->score.lower);
+	data->rec = HASH_RECORD_INIT;
+	if (score < storedata->beta) data->rec.bounds.upper = score;
+	if (score > storedata->alpha) data->rec.bounds.lower = score;
+	if (score > storedata->alpha || score == SCORE_MIN) data->rec.move[0] = storedata->data.rec.move[0];
+	data->draft = storedata->data.draft;
+	assert(data->rec.bounds.upper >= data->rec.bounds.lower);
 }
 
 /**
@@ -416,7 +319,7 @@ static void hash_new(Hash *hash, const Board *board, HashStoreData *storedata)
 	HASH_STATS(if (storedata->data.draft.c.date == hash->data.draft.c.date) ++statistics.n_hash_remove;)
 	HASH_STATS(++statistics.n_hash_new;)
 	HASH_COLLISIONS(hash->key = storedata->hash_code;)
-	hash_put_board(hash, board);
+	hash->board = *board;
 	data_new(&hash->data, storedata);
 }
 
@@ -435,13 +338,13 @@ static void hash_new(Hash *hash, const Board *board, HashStoreData *storedata)
  */
 static void hash_set(Hash *hash, const Board *board, HashStoreData *storedata)
 {
-	storedata->data.score.move[1] = NOMOVE;
+	storedata->data.rec.move[1] = NOMOVE;
 	HASH_STATS(if (storedata->data.draft.c.date == hash->data.draft.c.date) ++statistics.n_hash_remove;)
 	HASH_STATS(++statistics.n_hash_new;)
 	HASH_COLLISIONS(hash->key = storedata->hash_code;)
-	hash_put_board(hash, board);
-	hash_put_data(&hash->data, &storedata->data);
-	assert(hash->data.score.upper >= hash->data.score.lower);
+	hash->board = *board;
+	hash->data = storedata->data;
+	assert(hash->data.rec.bounds.upper >= hash->data.rec.bounds.lower);
 }
 
 /**
@@ -462,8 +365,8 @@ static void hash_update(Hash *hash, HashStoreData *storedata)
 	if (hash->data.draft.us.selectivity_depth == storedata->data.draft.us.selectivity_depth)
 		data_update(&hash->data, storedata);
 	else	data_upgrade(&hash->data, storedata);
-	hash_put_date(&hash->data, storedata->data.draft.c.date);
-	if (hash->data.score.lower > hash->data.score.upper) { // reset the hash-table...
+	hash->data.draft.c.date = storedata->data.draft.c.date;
+	if (hash->data.rec.bounds.lower > hash->data.rec.bounds.upper) { // reset the hash-table...
 		data_new(&hash->data, storedata);
 	}
 }
@@ -482,16 +385,17 @@ static void hash_update(Hash *hash, HashStoreData *storedata)
 static void hash_reset(Hash *hash, HashStoreData *storedata)
 {
 	if (hash->data.draft.us.selectivity_depth == storedata->data.draft.us.selectivity_depth) {
-		if (hash->data.score.lower < storedata->data.score.lower) hash->data.score.lower = storedata->data.score.lower;
-		if (hash->data.score.upper > storedata->data.score.upper) hash->data.score.upper = storedata->data.score.upper;
+		if (hash->data.rec.bounds.lower < storedata->data.rec.bounds.lower)
+			hash->data.rec.bounds.lower = storedata->data.rec.bounds.lower;
+		if (hash->data.rec.bounds.upper > storedata->data.rec.bounds.upper)
+			hash->data.rec.bounds.upper = storedata->data.rec.bounds.upper;
 	} else {
-		hash->data.score.lower = storedata->data.score.lower;
-		hash->data.score.upper = storedata->data.score.upper;
+		hash->data.rec.bounds = storedata->data.rec.bounds;
 	}
-	hash_put_level(&hash->data, &storedata->data);
-	if (storedata->data.score.move[0] != NOMOVE) {
-		hash->data.score.move[1] = hash->data.score.move[0];
-		hash->data.score.move[0] = storedata->data.score.move[0];
+	hash->data.draft = storedata->data.draft;
+	if (storedata->data.rec.move[0] != storedata->data.move[0]) {
+		hash->data.rec.move[1] = hash->data.rec.move[0];
+		hash->data.rec.move[0] = storedata->data.rec.move[0];
 	}
 }
 
@@ -514,7 +418,7 @@ static Hash* hash_find_locked(const HashTable *hash_table, Hash *hash, const Boa
 
 	*worst = hash;
 	for (i = 0; i < HASH_N_WAY; ++i, ++hash) {
-		if (board_equal(&hash->board, board) && hash_is_live(hash_table, hash)) return hash;
+		if (board_equal(&hash->board, board)) return hash;
 		if (entry_level(hash_table, *worst) > entry_level(hash_table, hash)) *worst = hash;
 	}
 	return NULL;
@@ -536,7 +440,7 @@ void hash_feed(HashTable *hash_table, const Board *board, const unsigned long lo
 	Hash *hash, *worst;
 	SpinLock *lock = hash_lock(hash_table, hash_code);
 
-	storedata->data.draft.c.date = (hash_table->date ? hash_table->date : 1) + hash_table->base;
+	storedata->data.draft.c.date = hash_table->date ? hash_table->date : 1;
 	storedata->data.draft.c.cost = 0;
 
 	spin_lock(lock);
@@ -583,7 +487,7 @@ void hash_store(HashTable *hash_table, const Board *board, const unsigned long l
 	Hash *hash, *worst;
 	SpinLock *lock = hash_lock(hash_table, hash_code);
 
-	storedata->data.draft.c.date = hash_table->date + hash_table->base;
+	storedata->data.draft.c.date = hash_table->date;
 
 	spin_lock(lock);
 	hash = hash_find_locked(hash_table, hash_table->hash + (hash_code & hash_table->hash_mask), board, &worst);
@@ -616,7 +520,7 @@ void hash_force(HashTable *hash_table, const Board *board, const unsigned long l
 	Hash *hash, *worst;
 	SpinLock *lock = hash_lock(hash_table, hash_code);
 
-	storedata->data.draft.c.date = hash_table->date + hash_table->base;
+	storedata->data.draft.c.date = hash_table->date;
 
 	spin_lock(lock);
 	hash = hash_find_locked(hash_table, hash_table->hash + (hash_code & hash_table->hash_mask), board, &worst);
@@ -659,14 +563,13 @@ bool hash_get(HashTable *hash_table, const Board *board, const unsigned long lon
 		HASH_COLLISIONS(	})
 		HASH_COLLISIONS(	spin_unlock(lock);)
 		HASH_COLLISIONS(})
-		if (hash_peek(hash_table, hash, board)) {
+		if (board_equal((volatile Board*) &hash->board, board)) {
 			lock = hash_lock(hash_table, hash_code);
 			spin_lock(lock);
-			if (board_equal(&hash->board, board) && hash_is_live(hash_table, hash)) {
+			if (board_equal(&hash->board, board)) {
 				*data = hash->data;
-				data->draft.c.date -= hash_table->base;	// as stored by an eagerly cleaned table
 				HASH_STATS(++statistics.n_hash_found;)
-				hash_put_date(&hash->data, (unsigned char) (hash_table->date + hash_table->base));
+				hash->data.draft.c.date = hash_table->date;
 				ok = true;
 			}
 			spin_unlock(lock);
@@ -707,17 +610,17 @@ void hash_exclude_move(HashTable *hash_table, const Board *board, const unsigned
 
 	hash = hash_table->hash + (hash_code & hash_table->hash_mask);
 	for (i = 0; i < HASH_N_WAY; ++i) {
-		if (hash_peek(hash_table, hash, board)) {
+		if (board_equal((volatile Board*) &hash->board, board)) {
 			lock = hash_lock(hash_table, hash_code);
 			spin_lock(lock);
-			if (board_equal(&hash->board, board) && hash_is_live(hash_table, hash)) {
-				if (hash->data.score.move[0] == move) {
-					hash->data.score.move[0] = hash->data.score.move[1];
-					hash->data.score.move[1] = NOMOVE;
-				} else if (hash->data.score.move[1] == move) {
-					hash->data.score.move[1] = NOMOVE;
+			if (board_equal(&hash->board, board)) {
+				if (hash->data.rec.move[0] == move) {
+					hash->data.rec.move[0] = hash->data.rec.move[1];
+					hash->data.rec.move[1] = NOMOVE;
+				} else if (hash->data.rec.move[1] == move) {
+					hash->data.rec.move[1] = NOMOVE;
 				}
-				hash->data.score.lower = SCORE_MIN;
+				hash->data.rec.bounds.lower = SCORE_MIN;
 			}
 			spin_unlock(lock);
 			return;
@@ -742,7 +645,6 @@ void hash_copy(const HashTable *src, HashTable *dest)
 		dest->hash[i] = src->hash[i];
 	}
 	dest->date = src->date;
-	dest->base = src->base;
 }
 
 /**
@@ -755,9 +657,9 @@ void hash_print(const HashData *data, FILE *f)
 {
 	char s_move[4];
 
-	fprintf(f, "moves = %s, ", move_to_string(data->score.move[0], WHITE, s_move));
-	fprintf(f, "%s ; ", move_to_string(data->score.move[1], WHITE, s_move));
-	fprintf(f, "score = [%+02d, %+02d] ; ", data->score.lower, data->score.upper);
+	fprintf(f, "moves = %s, ", move_to_string(data->rec.move[0], WHITE, s_move));
+	fprintf(f, "%s ; ", move_to_string(data->rec.move[1], WHITE, s_move));
+	fprintf(f, "score = [%+02d, %+02d] ; ", data->rec.bounds.lower, data->rec.bounds.upper);
 	fprintf(f, "level = %2d:%2d:%2d@%3d%%", data->draft.c.date, data->draft.c.cost, data->draft.c.depth, selectivity_table[data->draft.c.selectivity].percent);
 }
 
@@ -793,7 +695,7 @@ bool vectorcall hash_get_or_reset_local(Hash *hash, __m128i board)
 		return true;
 
 	_mm_storeu_si128((__m128i *) &hash->board, board);
-	hash->data.score = HASH_SCORE_INIT;
+	hash->data.rec = HASH_RECORD_INIT;
 	return false;
 }
 #else
@@ -803,7 +705,7 @@ bool hash_get_or_reset_local(Hash *hash, Board *board)
 		return true;
 
 	hash->board = *board;
-	hash->data.score = HASH_SCORE_INIT;
+	hash->data.rec = HASH_RECORD_INIT;
 	return false;
 }
 #endif
@@ -819,10 +721,10 @@ bool hash_get_or_reset_local(Hash *hash, Board *board)
  */
 void hash_update_local(Hash *hash, int alpha, int beta, int score, int move)
 {
-	if (score < beta && score < hash->data.score.upper) hash->data.score.upper = score;
+	if (score < beta && score < hash->data.rec.bounds.upper) hash->data.rec.bounds.upper = score;
 	if (score > alpha) {
-		if (score > hash->data.score.lower) hash->data.score.lower = score;
-		hash->data.score.move[0] = move;
+		if (score > hash->data.rec.bounds.lower) hash->data.rec.bounds.lower = score;
+		hash->data.rec.move[0] = move;
 	}
 }
 
@@ -836,8 +738,8 @@ void hash_update_local(Hash *hash, int alpha, int beta, int score, int move)
 void hash_update_shallow(Hash *hash, int alpha, int score)
 {
 	if (score <= alpha) {
-		if (score < hash->data.score.upper) hash->data.score.upper = score;
+		if (score < hash->data.rec.bounds.upper) hash->data.rec.bounds.upper = score;
 	} else {
-		if (score > hash->data.score.lower) hash->data.score.lower = score;
+		if (score > hash->data.rec.bounds.lower) hash->data.rec.bounds.lower = score;
 	}
 }

@@ -477,20 +477,20 @@ void search_alloc_thread_hash(Search *search)
 	}
 	search->thread_hash.hash_mask = (1u << THREAD_LOCAL_HASH_SIZE) - 1;
 	search->thread_hash.n_hash = (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
-	hash_wipe(&search->thread_hash);	// read directly by NWS_endgame_local(), so really cleared
+	hash_cleanup(&search->thread_hash);	// read directly by NWS_endgame_local(), so really cleared
 	base += (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
 #if ENDGAME_HASH56
 	search->thread_hash56.hash = base;
 	search->thread_hash56.hash_mask = (1u << THREAD_LOCAL_HASH56_SIZE) - 1;
 	search->thread_hash56.n_hash = (1u << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
-	hash_wipe(&search->thread_hash56);
+	hash_cleanup(&search->thread_hash56);
 	base += (1u << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
 #endif
 #if ENDGAME_HASH4
 	search->thread_hash4.hash = base;
 	search->thread_hash4.hash_mask = (1u << THREAD_LOCAL_HASH4_SIZE) - 1;
 	search->thread_hash4.n_hash = 1u << THREAD_LOCAL_HASH4_SIZE;
-	hash_wipe(&search->thread_hash4);
+	hash_cleanup(&search->thread_hash4);
 #endif
 }
 
@@ -1618,14 +1618,14 @@ bool search_TC_NWS(HashData *data, const int depth, const int selectivity, const
 {
 	if (USE_TC && (data->draft.c.selectivity >= selectivity && data->draft.c.depth >= depth)) {
 		CUTOFF_STATS(++statistics.n_hash_try;)
-		if (alpha < data->score.lower) {
+		if (alpha < data->rec.bounds.lower) {
 			CUTOFF_STATS(++statistics.n_hash_high_cutoff;)
-			*score = data->score.lower;
+			*score = data->rec.bounds.lower;
 			return true;
 		}
-		if (alpha >= data->score.upper) {
+		if (alpha >= data->rec.bounds.upper) {
 			CUTOFF_STATS(++statistics.n_hash_low_cutoff;)
-			*score = data->score.upper;
+			*score = data->rec.bounds.upper;
 			return true;
 		}
 	}
@@ -1635,8 +1635,8 @@ bool search_TC_NWS(HashData *data, const int depth, const int selectivity, const
 bool search_TC_NWS_local(HashData *data, const int alpha, const int ofssolid, int *score)
 {
 	if (USE_TC) {
-		int lower = data->score.lower + ofssolid;
-		int upper = data->score.upper + ofssolid;
+		int lower = data->rec.bounds.lower + ofssolid;
+		int upper = data->rec.bounds.upper + ofssolid;
 		CUTOFF_STATS(++statistics.n_hash_try;)
 		if (alpha < lower) {
 			CUTOFF_STATS(++statistics.n_hash_high_cutoff;)
@@ -1704,7 +1704,7 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 		}
 
 		if (USE_TC && hash_get(&search->hash_table, &next, etc_hash_code, &etc) && etc.draft.c.selectivity >= selectivity && etc.draft.c.depth >= etc_depth) {
-			*score = -etc.score.upper;
+			*score = -etc.rec.bounds.upper;
 			if (*score > alpha) {
 				CUTOFF_STATS(++statistics.n_etc_high_cutoff;)
 				cutoff = true;
@@ -1717,7 +1717,7 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 		hash_data.data.draft.c.depth = depth;
 		hash_data.data.draft.c.selectivity = selectivity;
 		hash_data.data.draft.c.cost = 0;
-		hash_data.data.score.move[0] = move->x;
+		hash_data.data.rec.move[0] = move->x;
 		hash_data.alpha = alpha;
 		hash_data.beta = beta;
 		hash_data.newscore = *score;
@@ -1808,8 +1808,8 @@ int search_guess(Search *search, const Board *board)
 	unsigned long long hash_code;
 
 	hash_code = board_get_hash_code(board);
-	if (hash_get(&search->pv_table, board, hash_code, &hash_data)) move = hash_data.score.move[0];
-	if (move == NOMOVE && hash_get(&search->hash_table, board, hash_code, &hash_data)) move = hash_data.score.move[0];
+	if (hash_get(&search->pv_table, board, hash_code, &hash_data)) move = hash_data.rec.move[0];
+	if (move == NOMOVE && hash_get(&search->hash_table, board, hash_code, &hash_data)) move = hash_data.rec.move[0];
 
 	return move;
 }

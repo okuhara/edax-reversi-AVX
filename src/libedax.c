@@ -424,9 +424,7 @@ static void lib_position_set(LibedaxPosition *dst, const Position *p, const Book
 	dst->n_draws = p->n_draws;
 	dst->n_losses = p->n_losses;
 	dst->n_lines = p->n_lines;
-	dst->score.value = p->score.value;
-	dst->score.lower = p->score.lower;
-	dst->score.upper = p->score.upper;
+	dst->score = p->score;
 	dst->n_link = n_link;
 	dst->level = p->level;
 }
