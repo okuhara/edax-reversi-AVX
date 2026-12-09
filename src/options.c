@@ -39,7 +39,7 @@ Options options = {
 	true, // transgress cassio
 
 	TIME_MAX, // infinite time
-	21, // default level
+	24, // default level
 	EDAX_FIXED_LEVEL, // play-type
 	-1, // depth
 	-1, // selectivity

@@ -14,7 +14,7 @@
  *   -width [n]            display edax search results using <width> characters (default 80).
  *   -hash-table-size [n]  set hashtable size (default 21 bits).
  *   -n-tasks [n]          control the number of parallel threads used in searching (default: the number of logical CPUs).
- *   -l|level [n]          search using limited depth (default 21).
+ *   -l|level [n]          search using limited depth (default 24).
  *   -t|game-time <time>   search using limited time per game.
  *   -move-time <time>     search using limited time per move.
  *   -ponder [on/off]      set pondering on/off.
@@ -182,7 +182,7 @@ void help_options(void)
 		"  width [n]            display edax search results using <width> characters (default 80).\n"
 		"  hash-table-size [n]  set hashtable size (default 21 bits).\n"
 		"  n-tasks [n]          control the number of parallel threads used in searching (default: the number of logical CPUs).\n"
-		"  l|level [n]          search using limited depth (default 21).\n"
+		"  l|level [n]          search using limited depth (default 24).\n"
 		"  t|game-time <time>   search using limited time per game.\n"
 		"  move-time <time>     search using limited time per move.\n"
 		"  ponder [on/off]      set pondering on/off.\n"
