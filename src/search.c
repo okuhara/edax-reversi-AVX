@@ -1616,16 +1616,16 @@ bool search_TC_PVS(HashData *data, const int depth, const int selectivity, int *
  */
 bool search_TC_NWS(HashData *data, const int depth, const int selectivity, const int alpha, int *score)
 {
-	if (USE_TC && (data->wl.c.selectivity >= selectivity && data->wl.c.depth >= depth)) {
+	if (USE_TC && (data->draft.c.selectivity >= selectivity && data->draft.c.depth >= depth)) {
 		CUTOFF_STATS(++statistics.n_hash_try;)
-		if (alpha < data->lower) {
+		if (alpha < data->score.lower) {
 			CUTOFF_STATS(++statistics.n_hash_high_cutoff;)
-			*score = data->lower;
+			*score = data->score.lower;
 			return true;
 		}
-		if (alpha >= data->upper) {
+		if (alpha >= data->score.upper) {
 			CUTOFF_STATS(++statistics.n_hash_low_cutoff;)
-			*score = data->upper;
+			*score = data->score.upper;
 			return true;
 		}
 	}
@@ -1635,8 +1635,8 @@ bool search_TC_NWS(HashData *data, const int depth, const int selectivity, const
 bool search_TC_NWS_local(HashData *data, const int alpha, const int ofssolid, int *score)
 {
 	if (USE_TC) {
-		int lower = data->lower + ofssolid;
-		int upper = data->upper + ofssolid;
+		int lower = data->score.lower + ofssolid;
+		int upper = data->score.upper + ofssolid;
 		CUTOFF_STATS(++statistics.n_hash_try;)
 		if (alpha < lower) {
 			CUTOFF_STATS(++statistics.n_hash_high_cutoff;)
@@ -1703,8 +1703,8 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 			}
 		}
 
-		if (USE_TC && hash_get(&search->hash_table, &next, etc_hash_code, &etc) && etc.wl.c.selectivity >= selectivity && etc.wl.c.depth >= etc_depth) {
-			*score = -etc.upper;
+		if (USE_TC && hash_get(&search->hash_table, &next, etc_hash_code, &etc) && etc.draft.c.selectivity >= selectivity && etc.draft.c.depth >= etc_depth) {
+			*score = -etc.score.upper;
 			if (*score > alpha) {
 				CUTOFF_STATS(++statistics.n_etc_high_cutoff;)
 				cutoff = true;
@@ -1714,13 +1714,13 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 	}
 
 	if (cutoff) {
-		hash_data.data.wl.c.depth = depth;
-		hash_data.data.wl.c.selectivity = selectivity;
-		hash_data.data.wl.c.cost = 0;
-		hash_data.data.move[0] = move->x;
+		hash_data.data.draft.c.depth = depth;
+		hash_data.data.draft.c.selectivity = selectivity;
+		hash_data.data.draft.c.cost = 0;
+		hash_data.data.score.move[0] = move->x;
 		hash_data.alpha = alpha;
 		hash_data.beta = beta;
-		hash_data.score = *score;
+		hash_data.newscore = *score;
 		hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
 	}
 	return cutoff;
@@ -1808,8 +1808,8 @@ int search_guess(Search *search, const Board *board)
 	unsigned long long hash_code;
 
 	hash_code = board_get_hash_code(board);
-	if (hash_get(&search->pv_table, board, hash_code, &hash_data)) move = hash_data.move[0];
-	if (move == NOMOVE && hash_get(&search->hash_table, board, hash_code, &hash_data)) move = hash_data.move[0];
+	if (hash_get(&search->pv_table, board, hash_code, &hash_data)) move = hash_data.score.move[0];
+	if (move == NOMOVE && hash_get(&search->hash_table, board, hash_code, &hash_data)) move = hash_data.score.move[0];
 
 	return move;
 }

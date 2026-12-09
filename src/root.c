@@ -51,7 +51,7 @@ void pv_debug(Search *search, const Move *bestmove, FILE *f)
 	x = bestmove->x;
 	fprintf(f, "pv = %s ", move_to_string(x, player, s));
 	if (hash_get_from_board(&search->pv_table, &board, &hash_data)) {
-		fprintf(f, ":%02d@%d%%[%+03d,%+03d]; ", hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent, hash_data.lower, hash_data.upper);
+		fprintf(f, ":%02d@%d%%[%+03d,%+03d]; ", hash_data.draft.c.depth, selectivity_table[hash_data.draft.c.selectivity].percent, hash_data.score.lower, hash_data.score.upper);
 	}
 	while (x < NOMOVE) {
 		board_get_move_flip(&board, x, &move);
@@ -60,11 +60,11 @@ void pv_debug(Search *search, const Move *bestmove, FILE *f)
 
 		hash_code = board_get_hash_code(&board);
 		if (hash_get(&search->pv_table, &board, hash_code, &hash_data)) {
-			x = hash_data.move[0];
-			fprintf(f, "%s:%02d@%d%%[%+03d,%+03d]; ", move_to_string(x, player, s), hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent, hash_data.lower, hash_data.upper);
+			x = hash_data.score.move[0];
+			fprintf(f, "%s:%02d@%d%%[%+03d,%+03d]; ", move_to_string(x, player, s), hash_data.draft.c.depth, selectivity_table[hash_data.draft.c.selectivity].percent, hash_data.score.lower, hash_data.score.upper);
 		} else if (hash_get(&search->hash_table, &board, hash_code, &hash_data)) {
-			x = hash_data.move[0];
-			fprintf(f, "{%s}:%2d@%d%%[%+03d,%+03d]; ", move_to_string(x, player, s), hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent, hash_data.lower, hash_data.upper);
+			x = hash_data.score.move[0];
+			fprintf(f, "{%s}:%2d@%d%%[%+03d,%+03d]; ", move_to_string(x, player, s), hash_data.draft.c.depth, selectivity_table[hash_data.draft.c.selectivity].percent, hash_data.score.lower, hash_data.score.upper);
 		} else {
 			x = board_pass_or_forced_move(&board);
 			if (x < NOMOVE)
@@ -106,9 +106,9 @@ bool is_pv_ok(Search *search, int bestmove, int search_depth)
 			hash_code = board_get_hash_code(&board);
 			if (hash_get(&search->pv_table, &board, hash_code, &hash_data)
 			 || hash_get(&search->hash_table, &board, hash_code, &hash_data)) {
-				x = hash_data.move[0];
+				x = hash_data.score.move[0];
 			} else break;
-			if (hash_data.wl.c.depth < search_depth || hash_data.wl.c.selectivity < search->selectivity || hash_data.lower != hash_data.upper) return false;
+			if (hash_data.draft.c.depth < search_depth || hash_data.draft.c.selectivity < search->selectivity || hash_data.score.lower != hash_data.score.upper) return false;
 			if (x == NOMOVE) return false;
 		}
 	}
@@ -138,7 +138,7 @@ static int guess_move(Search *search, Board *board)
 	hash_get_from_board(&search->shallow_table, board, &hash_data);
 
 	search->board = saved; search_setup(search);
-	return hash_data.move[0];
+	return hash_data.score.move[0];
 }
 
 /**
@@ -208,9 +208,9 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 			if (x == NOMOVE) {
 				hash_code = board_get_hash_code(&board);
 				if ((hash_get(&search->pv_table, &board, hash_code, &hash_data) || hash_get(&search->hash_table, &board, hash_code, &hash_data))
-				 && (hash_data.wl.c.depth >= expected_depth && hash_data.wl.c.selectivity >= expected_selectivity)
-				 && (hash_data.upper <= expected_bound.upper && hash_data.lower >= expected_bound.lower)) {
-					x = hash_data.move[0];
+				 && (hash_data.draft.c.depth >= expected_depth && hash_data.draft.c.selectivity >= expected_selectivity)
+				 && (hash_data.score.upper <= expected_bound.upper && hash_data.score.lower >= expected_bound.lower)) {
+					x = hash_data.score.move[0];
  				}
  				if (guess_pv && x == NOMOVE && fail_low) x = guess_move(search, &board);
 			}
@@ -328,7 +328,7 @@ int search_get_pv_cost(Search *search)
  * @brief Principal Variation Search algorithm at the root of the tree.
  *
  * this function solves the position provided within the limits set by the alpha
- * and beta bounds. The movelist parameter is updated so that the bestmove is the
+ * and beta score. The movelist parameter is updated so that the bestmove is the
  * first of the list when the search ended.
  *
  * @param search Search.
@@ -442,13 +442,13 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 		record_best_move(search, movelist_first(movelist), alpha, beta, depth);
 
 		if (movelist->n_moves == get_mobility(search->board.player, search->board.opponent)) {
-			hash_data.data.wl.c.depth = depth;
-			hash_data.data.wl.c.selectivity = search->selectivity;
-			hash_data.data.wl.c.cost = last_bit(search_count_nodes(search) - nodes_org);
-			hash_data.data.move[0] = node.bestmove;
+			hash_data.data.draft.c.depth = depth;
+			hash_data.data.draft.c.selectivity = search->selectivity;
+			hash_data.data.draft.c.cost = last_bit(search_count_nodes(search) - nodes_org);
+			hash_data.data.score.move[0] = node.bestmove;
 			hash_data.alpha = alpha;
 			hash_data.beta = beta;
-			hash_data.score = node.bestscore;
+			hash_data.newscore = node.bestscore;
 
 			hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
 			if (search->options.guess_pv) hash_force(&search->pv_table, &search->board, hash_code, &hash_data);
@@ -641,11 +641,11 @@ static bool get_last_level(Search *search, int *depth, int *selectivity)
 		hash_code = board_get_hash_code(&board);
 		if (hash_get(&search->pv_table, &board, hash_code, &hash_data)
 		 || hash_get(&search->hash_table, &board, hash_code, &hash_data)) {
-			x = hash_data.move[0];
+			x = hash_data.score.move[0];
 		} else break;
 
-		d = hash_data.wl.c.depth + i;
-		s = hash_data.wl.c.selectivity;
+		d = hash_data.draft.c.depth + i;
+		s = hash_data.draft.c.selectivity;
 
 		if (d > *depth) *depth = d;
 		if (s > *selectivity) *selectivity = s;
@@ -858,26 +858,26 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	if (hash_get_from_board(&search->pv_table, &search->board, &hash_data)) {
 		char s[2][3];
 		info("[hash: value = [%+02d, %+02d] ; bestmove = %s, %s ; level = %d@%d%% ; date = %d ; cost = %d]\n",
-			hash_data.lower, hash_data.upper,
-			move_to_string(hash_data.move[0], search->player, s[0]),
-			move_to_string(hash_data.move[1], search->player, s[1]),
-			hash_data.wl.c.depth, selectivity_table[hash_data.wl.c.selectivity].percent,
-			hash_data.wl.c.date, hash_data.wl.c.cost);
+			hash_data.score.lower, hash_data.score.upper,
+			move_to_string(hash_data.score.move[0], search->player, s[0]),
+			move_to_string(hash_data.score.move[1], search->player, s[1]),
+			hash_data.draft.c.depth, selectivity_table[hash_data.draft.c.selectivity].percent,
+			hash_data.draft.c.date, hash_data.draft.c.cost);
 		if (log_is_open(&search_log)) {
 			fprintf(search_log.f, "--- Next Search (from hash) ---:\nHash = ");
 			hash_print(&hash_data, search_log.f);
 			fprintf(search_log.f, "\n");
 		}
-		old_depth = hash_data.wl.c.depth;
-		old_selectivity = hash_data.wl.c.selectivity;
+		old_depth = hash_data.draft.c.depth;
+		old_selectivity = hash_data.draft.c.selectivity;
 
 		if (USE_PREVIOUS_SEARCH) {
-			if (hash_data.lower == hash_data.upper) {
+			if (hash_data.score.lower == hash_data.score.upper) {
 				if (get_last_level(search, &old_depth, &old_selectivity)) {
 					start = old_depth;
 					search->selectivity = old_selectivity;
 				}
-				score = hash_data.lower;
+				score = hash_data.score.lower;
 			} else {
 				search_adjust_time(search, true);
 				log_print(&search_log, "--- New Search (unbounded score) ---:\n");

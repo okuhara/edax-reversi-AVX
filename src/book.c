@@ -2335,8 +2335,8 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
 		const int score = position->score.value;
 		int move = NOMOVE;
 
-		hash_data.data.wl.c.depth = LEVEL[position->level][n_empties].depth;
-		hash_data.data.wl.c.selectivity = LEVEL[position->level][n_empties].selectivity;
+		hash_data.data.draft.c.depth = LEVEL[position->level][n_empties].depth;
+		hash_data.data.draft.c.selectivity = LEVEL[position->level][n_empties].selectivity;
 
 		position_get_moves(position, board, &movelist);
 		foreach_move(m, movelist) {
@@ -2346,8 +2346,8 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
 			board_restore(board, m);
 		}
 
-		hash_data.data.lower = hash_data.data.upper = score;
-		hash_data.data.move[0] = move;
+		hash_data.data.score.lower = hash_data.data.score.upper = score;
+		hash_data.data.score.move[0] = move;
 		hash_feed(&search->hash_table, board, hash_code, &hash_data);
 		if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
 	}

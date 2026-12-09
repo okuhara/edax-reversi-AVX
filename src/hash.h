@@ -19,9 +19,16 @@
 #include <stdbool.h>
 #include <stdio.h>
 
+/** HashScore : search result stored in the hash table */
+typedef struct HashScore {
+	signed char lower;        /*!< lower bound of the position score */
+	signed char upper;        /*!< upper bound of the position score */
+	unsigned char move[2];    /*!< best moves */
+} HashScore;
+
 /** HashData : data stored in the hash table */
 typedef struct HashData {
-	union {
+	union {		// draft: search setting to discriminate between hash entries
 #ifdef __BIG_ENDIAN__
 		struct {
 			unsigned char date;       /*!< dating technique */
@@ -46,10 +53,8 @@ typedef struct HashData {
 		} us;
 #endif
 		unsigned int	ui;      /*!< as writable level */
-	} wl;
-	signed char lower;        /*!< lower bound of the position score */
-	signed char upper;        /*!< upper bound of the position score */
-	unsigned char move[2];    /*!< best moves */
+	} draft;
+	HashScore	score;
 } HashData;
 
 /** Hash  : item stored in the hash table */
@@ -78,7 +83,7 @@ typedef struct HashStoreData {
 	HASH_COLLISIONS(unsigned long long hash_code;)
 	int alpha;
 	int beta;
-	int score;
+	int newscore;
 } HashStoreData;
 
 /* declaration */
