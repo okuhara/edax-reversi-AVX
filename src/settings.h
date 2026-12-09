@@ -131,7 +131,7 @@
 #ifdef THREAD_LOCAL_HASH_BITS
 #define THREAD_LOCAL_HASH_SIZE THREAD_LOCAL_HASH_BITS
 #else
-#define THREAD_LOCAL_HASH_SIZE 10
+#define THREAD_LOCAL_HASH_SIZE 9
 #endif
 
 /** Endgame search at 5 and 6 empties (v4.5.5-nikque.32, ideas from KUROOBI, MIT): a quadrant's only empty is played
@@ -147,14 +147,14 @@
 #ifdef THREAD_LOCAL_HASH4_BITS
 #define THREAD_LOCAL_HASH4_SIZE THREAD_LOCAL_HASH4_BITS
 #else
-#define THREAD_LOCAL_HASH4_SIZE 10
+#define THREAD_LOCAL_HASH4_SIZE 9
 #endif
 
 /** Thread local hash size per thread for 5 and 6 empties (in number of bits; with ENDGAME_HASH56) */
 #ifdef THREAD_LOCAL_HASH56_BITS
 #define THREAD_LOCAL_HASH56_SIZE THREAD_LOCAL_HASH56_BITS
 #else
-#define THREAD_LOCAL_HASH56_SIZE 10
+#define THREAD_LOCAL_HASH56_SIZE 9
 #endif
 
 /** Swith from endgame to shallow search (faster but less node efficient) at this depth. */
