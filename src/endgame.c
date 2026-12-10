@@ -407,15 +407,11 @@ static inline unsigned long long lone_empties(vBoard b)
 	return lone;
   #endif
 }
-/** the next class of moves: the odd moves left, else all the moves left */
-#define NEXT_MOVE_CLASS(moves, oddmoves) (((moves) & (oddmoves)) ? ((moves) & (oddmoves)) : (moves))
-#else
-#define NEXT_MOVE_CLASS(moves, oddmoves) (moves)
 #endif
 
 static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 {
-	unsigned long long moves, prioritymoves, oddmoves;
+	unsigned long long moves, prioritymoves, tier2moves;
 	int x, prev, score, bestscore;
 	// const int beta = alpha + 1;
 	Hash *hash_entry56;
@@ -458,23 +454,23 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 
 	bestscore = -SCORE_INF;
 	parity0 = search->eval.parity;
-	prioritymoves = oddmoves = moves & quadrant_mask[parity0];
 #if ENDGAME_LONE_FIRST
 	// a quadrant's lone empty first, then the other odd quadrants, then the even ones (idea from KUROOBI (MIT))
-	prioritymoves &= lone_empties(board0);
-	if (prioritymoves == 0) prioritymoves = oddmoves;
+	tier2moves = quadrant_mask[parity0];
+	prioritymoves = lone_empties(board0);
+#else
+	prioritymoves = quadrant_mask[parity0];
+	tier2moves = moves;
 #endif
-	if (prioritymoves == 0)	// all even
-		prioritymoves = moves;
-
 	if (search->eval.n_empties == 5) {	// transfer to search_solve_n, no longer uses n_empties, parity and uses update_full_lines in search_SC_NWS_4 (53%)
 		bool use_sc4 = USE_SC && alpha < -NWS_STABILITY_THRESHOLD[4];
 		if (use_sc4)
 			get_full_lines_on_demand(&search->eval.full_lines, search->board.player | search->board.opponent);
 		do {
+			prioritymoves &= moves;
 			moves ^= prioritymoves;
 			x = NOMOVE;
-			do {
+			while (prioritymoves) {	// (34%)
 				do {
 					x = search->empties[prev = x].next;
 				} while (!(prioritymoves & x_to_bit(x)));	// (58%)
@@ -505,16 +501,19 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 					if (bestscore > alpha)	// (49%)
 						goto cut4;
 				}
-			} while (prioritymoves);	// (34%)
-		} while ((prioritymoves = NEXT_MOVE_CLASS(moves, oddmoves)));	// (38%)
+			}
+			prioritymoves = tier2moves;
+			tier2moves = moves;
+		} while (moves);	// (38%)
 
 	} else {
 		V4DI full0 = search->eval.full_lines;
 		--search->eval.n_empties;	// for next depth
 		do {
+			prioritymoves &= moves;
 			moves ^= prioritymoves;
 			x = NOMOVE;
-			do {
+			while (prioritymoves) {	// (54%)
 				do {
 					x = search->empties[prev = x].next;
 				} while (!(prioritymoves & x_to_bit(x)));	// (57%)
@@ -533,8 +532,10 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 					if (bestscore > alpha)	// (40%)
 						goto cut56;
 				}
-			} while (prioritymoves);	// (54%)
-		} while ((prioritymoves = NEXT_MOVE_CLASS(moves, oddmoves)));	// (23%)
+			}
+			prioritymoves = tier2moves;
+			tier2moves = moves;
+		} while (moves);	// (23%)
 	cut56:
 		// search->eval.parity = parity0;	// restore in caller
 		++search->eval.n_empties;
@@ -591,16 +592,13 @@ static int NWS_endgame_local(Search *search, const int alpha)
 
 	if (movelist.n_moves > 0) {
 		// transposition cutoff
-		unsigned char hashmove[2] = { NOMOVE, NOMOVE };
 		Hash *hash_entry = search->thread_hash + (1u << THREAD_LOCAL_HASH_SIZE) * (search->eval.n_empties - DEPTH_TO_SHALLOW_SEARCH - 1)
 			+ (board_get_hash_code(&hashboard.bb) & ((1u << THREAD_LOCAL_HASH_SIZE) - 1));
-		if (vhash_get_or_reset_local(hash_entry, hashboard)) {	// (6%)
-			hashmove[0] = hash_entry->data.rec.move[0];
+		if (vhash_get_or_reset_local(hash_entry, hashboard))	// (6%)
 			if (search_TC_NWS_local(&hash_entry->data, alpha, ofssolid, &score)) return score;
-		}
 
 		if (movelist.n_moves > 1)
-			movelist_evaluate_fast(&movelist, search, hashmove);
+			movelist_evaluate_fast(&movelist, search, hash_entry->data.rec.move);
 
 		full0 = search->eval.full_lines;
 		parity0 = search->eval.parity;
