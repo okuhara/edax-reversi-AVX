@@ -50,10 +50,10 @@ ifeq ($(COMP),gcc)
 	endif
 
 	ifeq ($(ARCH),x86-64-v3)
-		CFLAGS += -m64 -march=x86-64-v3 -DUSE_GAS_X64 -DPOPCOUNT
+		CFLAGS += -m64 -march=x86-64-v3 -mno-vzeroupper -DUSE_GAS_X64 -DPOPCOUNT
 	endif
 	ifeq ($(ARCH),x86-64-v4)
-		CFLAGS += -m64 -march=x86-64-v4 -mprefer-vector-width=256 -DUSE_GAS_X64 -DPOPCOUNT
+		CFLAGS += -m64 -march=x86-64-v4 -mno-vzeroupper -mprefer-vector-width=256 -DUSE_GAS_X64 -DPOPCOUNT
 	endif
 	ifeq ($(ARCH),x86-64-v2)
 		CFLAGS += -m64 -march=x86-64-v2 -DUSE_GAS_X64 -DPOPCOUNT
@@ -176,10 +176,10 @@ ifeq ($(COMP),clang)
 	endif
 
 	ifeq ($(ARCH),x86-64-v3)
-		CFLAGS += -m64 -march=x86-64-v3 -DUSE_GAS_X64 -DPOPCOUNT
+		CFLAGS += -m64 -march=x86-64-v3 -mno-vzeroupper -DUSE_GAS_X64 -DPOPCOUNT
 	endif
 	ifeq ($(ARCH),x86-64-v4)
-		CFLAGS += -m64 -march=x86-64-v4 -mprefer-vector-width=256 -DUSE_GAS_X64 -DPOPCOUNT
+		CFLAGS += -m64 -march=x86-64-v4 -mno-vzeroupper -mprefer-vector-width=256 -DUSE_GAS_X64 -DPOPCOUNT
 	endif
 	ifeq ($(ARCH),x86-64-v2)
 		CFLAGS += -m64 -mpopcnt -DUSE_GAS_X64 -DPOPCOUNT

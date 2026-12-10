@@ -12,74 +12,75 @@
 
 # Microsoft Visual C++ 2008 or better for Windows (7 or Vista).
 # VC_FLAGS = /source-charset:.1252 /execution-charset:.1252\
-VC_FLAGS = /D UNICODE /utf-8 /D _CRT_SECURE_NO_DEPRECATE /I"..\include" /O2 /fp:fast /GS- /D NDEBUG /MT "/d1trimfile:$(MAKEDIR)\\"
+# VC_FLAGS = "/d1trimfile:$(MAKEDIR)\\"\
+VC_FLAGS = /D UNICODE /utf-8 /D _CRT_SECURE_NO_DEPRECATE /I"..\include" /O2 /fp:fast /GS- /D NDEBUG /MT
 
 vc-x64-v3:
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /d2vzeroupper- /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
 
 vc-x64-v4:
 # remove /vlen=256 for cl earlier than 14.42
 	if not exist ..\bin mkdir ..\bin
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX512 /vlen=256 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /d2vzeroupper- /D HAS_CPU_64 /arch:AVX512 /vlen=256 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /VERSION:4.5
 #	copy /Y ..\config.ini ..\bin\config.ini
 
 vc-x64-v2:
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /D POPCOUNT /D __SSSE3__ /D __SSE4_1__ /D __SSE4_2__ all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v2.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /D HAS_CPU_64 /D POPCOUNT /D __SSSE3__ /D __SSE4_1__ /D __SSE4_2__ all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v2.exe /link /VERSION:4.5
 
 vc-x64-k10:
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /D POPCOUNT /D __LZCNT__ /D MOVE_GENERATOR=MOVE_GENERATOR_BITSCAN /favor:AMD64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-k10.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /D HAS_CPU_64 /D POPCOUNT /D __LZCNT__ /D MOVE_GENERATOR=MOVE_GENERATOR_BITSCAN /favor:AMD64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-k10.exe /link /VERSION:4.5
 
 vc-x64:
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /VERSION:4.5
 
 vc-x86-avx2:
-	cl $(VC_FLAGS) /GL /D hasSSE2 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-avx2.exe
+	cl $(VC_FLAGS) /D hasSSE2 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-avx2.exe
 
 vc-x86-sse:
-	cl $(VC_FLAGS) /GL /D hasSSE2 all.c ws2_32.lib /Fe..\bin\wEdax-x86-sse.exe
+	cl $(VC_FLAGS) /D hasSSE2 all.c ws2_32.lib /Fe..\bin\wEdax-x86-sse.exe
 
 vc-x86-mmx:
-	cl $(VC_FLAGS) /GL /arch:IA32 /D hasMMX all.c ws2_32.lib /Fe..\bin\wEdax-x86-mmx.exe
+	cl $(VC_FLAGS) /arch:IA32 /D hasMMX all.c ws2_32.lib /Fe..\bin\wEdax-x86-mmx.exe
 
 vc-x86:
-	cl $(VC_FLAGS) /GL /arch:IA32 all.c ws2_32.lib /Fe..\bin\wEdax-x86.exe
+	cl $(VC_FLAGS) /arch:IA32 all.c ws2_32.lib /Fe..\bin\wEdax-x86.exe
 
 vc-a64:
 #	vcvarsamd64_arm64.bat
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-arm64.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-arm64.exe /link /VERSION:4.5
 
 vc-a64+crc:
 #	vcvarsamd64_arm64.bat
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /D__ARM_FEATURE_CRC32 all.c ws2_32.lib /Fe..\bin\wEdax-armv8.1a.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /D HAS_CPU_64 /D__ARM_FEATURE_CRC32 all.c ws2_32.lib /Fe..\bin\wEdax-armv8.1a.exe /link /VERSION:4.5
 
 vc-a64-v9:
 #	vcvarsamd64_arm64.bat
-	cl $(VC_FLAGS) /GL /arch:armv9.0 /D HAS_CPU_64 /D__ARM_FEATURE_CRC32 /D__ARM_FEATURE_SVE /D__ARM_FEATURE_SVE2 all.c ws2_32.lib /Fe..\bin\wEdax-armv9a.exe /link /VERSION:4.5
+	cl $(VC_FLAGS) /arch:armv9.0 /D HAS_CPU_64 /D__ARM_FEATURE_CRC32 /D__ARM_FEATURE_SVE /D__ARM_FEATURE_SVE2 all.c ws2_32.lib /Fe..\bin\wEdax-armv9a.exe /link /VERSION:4.5
 
 vc-a32:
 #	vcvarsamd64_arm.bat
-	cl $(VC_FLAGS) /GL all.c ws2_32.lib /Fe..\bin\wEdax-arm.exe
+	cl $(VC_FLAGS) all.c ws2_32.lib /Fe..\bin\wEdax-arm.exe
 
 icc-x64-v3:
-	icl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
+	icl $(VC_FLAGS) /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
 
 icc-x64-v4:
-	icl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:CORE-AVX512 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /VERSION:4.5
+	icl $(VC_FLAGS) /D HAS_CPU_64 /arch:CORE-AVX512 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /VERSION:4.5
 
 icc-x64:
-	icl $(VC_FLAGS) /GL /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /VERSION:4.5
+	icl $(VC_FLAGS) /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /VERSION:4.5
 
 icc-x86-sse:
-	icl $(VC_FLAGS) /GL /D hasSSE2 /arch:SSE2 all.c ws2_32.lib /Fe..\bin\wEdax-x86-sse.exe
+	icl $(VC_FLAGS) /D hasSSE2 /arch:SSE2 all.c ws2_32.lib /Fe..\bin\wEdax-x86-sse.exe
 
 icc-x86:
-	icl $(VC_FLAGS) /GL /arch:IA32 all.c ws2_32.lib /Fe..\bin\wEdax-x86.exe
+	icl $(VC_FLAGS) /arch:IA32 all.c ws2_32.lib /Fe..\bin\wEdax-x86.exe
 
 clang-x64-v3:
-	clang-cl $(VC_FLAGS) /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
+	clang-cl -mno-vzeroupper $(VC_FLAGS) /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
 
 clang-x64-v4:
-	clang-cl -mno-evex512 $(VC_FLAGS) /D HAS_CPU_64 /arch:AVX512 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /VERSION:4.5
+	clang-cl -mno-evex512 -mno-vzeroupper $(VC_FLAGS) /D HAS_CPU_64 /arch:AVX512 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /VERSION:4.5
 
 clang-x64:
 	clang-cl $(VC_FLAGS) /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /VERSION:4.5
@@ -113,20 +114,20 @@ PGO_EVAL = ..\bin\data\eval.dat
 
 vc-pgo-x64-v4:
 	if not exist ..\bin mkdir ..\bin
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX512 /vlen=256 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /LTCG:PGI /VERSION:4.5
-	cd ..\bin && .\wEdax-x86-64-v4.exe $(PGO_SOLVE) >nul && .\wEdax-x86-64-v4.exe $(PGO_PLAY) >nul
+	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX512 /vlen=256 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /LTCG:PGI /VERSION:4.5 /d2:-vzeroupper-
+	cd ..\bin && .\wEdax-x86-64-v4.exe $(PGO_SOLVE) && .\wEdax-x86-64-v4.exe $(PGO_PLAY)
 	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
-	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64-v4.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64-v4.pgd /VERSION:4.5
+	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64-v4.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64-v4.pgd /VERSION:4.5 /d2:-vzeroupper-
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-64-v4.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86-64-v4*.pgc ..\bin\wEdax-x86-64-v4.pgd
 #	copy /Y ..\config.ini ..\bin\config.ini
 
 vc-pgo-x64-v3:
 	if not exist ..\bin mkdir ..\bin
-	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /LTCG:PGI /VERSION:4.5
-	cd ..\bin && .\wEdax-x86-64-v3.exe $(PGO_SOLVE) >nul && .\wEdax-x86-64-v3.exe $(PGO_PLAY) >nul
+	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /LTCG:PGI /VERSION:4.5 /d2:-vzeroupper-
+	cd ..\bin && .\wEdax-x86-64-v3.exe $(PGO_SOLVE) && .\wEdax-x86-64-v3.exe $(PGO_PLAY)
 	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
-	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64-v3.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64-v3.pgd /VERSION:4.5
+	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64-v3.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64-v3.pgd /VERSION:4.5 /d2:-vzeroupper-
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-64-v3.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86-64-v3*.pgc ..\bin\wEdax-x86-64-v3.pgd
 #	copy /Y ..\config.ini ..\bin\config.ini
@@ -134,7 +135,7 @@ vc-pgo-x64-v3:
 vc-pgo-x64:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /LTCG:PGI /VERSION:4.5
-	cd ..\bin && .\wEdax-x86-64.exe $(PGO_SOLVE) >nul && .\wEdax-x86-64.exe $(PGO_PLAY) >nul
+	cd ..\bin && .\wEdax-x86-64.exe $(PGO_SOLVE) && .\wEdax-x86-64.exe $(PGO_PLAY)
 	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64.pgd /VERSION:4.5
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-64.exe "$(PGO_EVAL)"
@@ -144,7 +145,7 @@ vc-pgo-x64:
 vc-pgo-x86-sse:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /D hasSSE2 all.c ws2_32.lib /Fe..\bin\wEdax-x86-sse.exe /link /LTCG:PGI /VERSION:4.5
-	cd ..\bin && .\wEdax-x86-sse.exe $(PGO_SOLVE) >nul && .\wEdax-x86-sse.exe $(PGO_PLAY) >nul
+	cd ..\bin && .\wEdax-x86-sse.exe $(PGO_SOLVE) && .\wEdax-x86-sse.exe $(PGO_PLAY)
 	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-sse.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-sse.pgd /VERSION:4.5
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-sse.exe "$(PGO_EVAL)"
@@ -154,7 +155,7 @@ vc-pgo-x86-sse:
 vc-pgo-x86:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /arch:IA32 all.c ws2_32.lib /Fe..\bin\wEdax-x86.exe /link /LTCG:PGI /VERSION:4.5
-	cd ..\bin && .\wEdax-x86.exe $(PGO_SOLVE) >nul && .\wEdax-x86.exe $(PGO_PLAY) >nul
+	cd ..\bin && .\wEdax-x86.exe $(PGO_SOLVE) && .\wEdax-x86.exe $(PGO_PLAY)
 	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86.exe /LTCG:PGO /PGD:..\bin\wEdax-x86.pgd /VERSION:4.5
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86.exe "$(PGO_EVAL)"

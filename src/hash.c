@@ -399,7 +399,7 @@ static void hash_reset(Hash *hash, HashStoreData *storedata)
 			hash->data.rec.bounds.lower = storedata->data.rec.bounds.lower;
 		if (hash->data.rec.bounds.upper > storedata->data.rec.bounds.upper)
 			hash->data.rec.bounds.upper = storedata->data.rec.bounds.upper;
-		if (storedata->data.rec.move[0] != storedata->data.rec.move[0]) {
+		if (hash->data.rec.move[0] != storedata->data.rec.move[0]) {
 			hash->data.rec.move[1] = hash->data.rec.move[0];
 			hash->data.rec.move[0] = storedata->data.rec.move[0];
 		}
