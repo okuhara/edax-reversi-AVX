@@ -53,8 +53,9 @@ void statistics_init(void)
 	statistics.n_PVS_root = 0;
 	statistics.n_PVS_midgame = 0;
 	statistics.n_NWS_midgame = 0;
-	statistics.n_NWS_endgame = 0;
 	statistics.n_PVS_shallow = 0;
+	statistics.n_NWS_endgame = 0;
+	statistics.n_NWS_end_local = 0;
 	statistics.n_NWS_shallow = 0;
 	statistics.n_search_solve = 0;
 	statistics.n_search_solve_0 = 0;
@@ -143,11 +144,13 @@ void statistics_print(FILE *f)
 		fprintf(f, "Search:\n");
 		fprintf(f, "PVS_root          = %12llu\n", statistics.n_PVS_root);
 		fprintf(f, "PVS+NWS_midgame   = %12llu + %12llu\n", statistics.n_PVS_midgame, statistics.n_NWS_midgame);
-		fprintf(f, "PVS+NWS_shallow   = %12llu + %12llu\n", statistics.n_PVS_shallow, statistics.n_NWS_shallow);
+		fprintf(f, "PVS_shallow       = %12llu\n", statistics.n_PVS_shallow);
 		fprintf(f, "search_eval_2     = %12llu\n", statistics.n_search_eval_2);
 		fprintf(f, "search_eval_1     = %12llu\n", statistics.n_search_eval_1);
 		fprintf(f, "search_eval_0     = %12llu\n\n", statistics.n_search_eval_0);
 		fprintf(f, "NWS_endgame       = %12llu\n", statistics.n_NWS_endgame);
+		fprintf(f, "NWS_end_local     = %12llu\n", statistics.n_NWS_end_local);
+		fprintf(f, "NWS_shallow_end   = %12llu\n", statistics.n_NWS_shallow);
 		fprintf(f, "NWS_solve_4       = %12llu\n", statistics.n_search_solve_4);
 		fprintf(f, "NWS_solve_3       = %12llu\n", statistics.n_search_solve_3);
 		fprintf(f, "NWS_solve_2       = %12llu\n", statistics.n_board_solve_2);

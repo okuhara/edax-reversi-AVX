@@ -143,8 +143,6 @@ int vectorcall mm_solve_1(__m128i OP, const int alpha, const int pos)
 	__m256i flip, outflank, eraser, rmask, lmask;
 	__m128i flip2;
 
-	SEARCH_STATS(++statistics.n_solve_1);
-
 	rmask = lrmask[pos].v4[0];
 		// isolate player MS1B by clearing lower shadow bits
 	outflank = _mm256_and_si256(PP, rmask);

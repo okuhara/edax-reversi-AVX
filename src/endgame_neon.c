@@ -129,6 +129,7 @@ static int solve_2(uint64x2_t OP, int alpha, volatile unsigned long long *n_node
 	}
 
 	SEARCH_UPDATE_2EMPTIES_NODES(*n_nodes += nodes;)
+	SEARCH_STATS(statistics.n_solve_1 += nodes;);
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
 	assert((bestscore & 1) == 0);
 	return bestscore;

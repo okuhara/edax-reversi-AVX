@@ -82,8 +82,9 @@ typedef struct Statistics {
 	unsigned long long n_PVS_root;
 	unsigned long long n_PVS_midgame;
 	unsigned long long n_NWS_midgame;
-	unsigned long long n_NWS_endgame;
 	unsigned long long n_PVS_shallow;
+	unsigned long long n_NWS_endgame;
+	unsigned long long n_NWS_end_local;
 	unsigned long long n_NWS_shallow;
 	unsigned long long n_search_solve;
 	unsigned long long n_search_solve_0;

@@ -119,6 +119,7 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 	}
 
 	SEARCH_UPDATE_2EMPTIES_NODES(*n_nodes += nodes;)
+	SEARCH_STATS(statistics.n_solve_1 += nodes;);
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
 	assert((bestscore & 1) == 0);
 	return bestscore;

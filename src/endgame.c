@@ -159,6 +159,7 @@ static int solve_2(unsigned long long player, unsigned long long opponent, int a
 	}
 
 	SEARCH_UPDATE_2EMPTIES_NODES(*n_nodes += nodes;)
+	SEARCH_STATS(statistics.n_solve_1 += nodes;);
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
 	assert((bestscore & 1) == 0);
 	return bestscore;
@@ -574,7 +575,7 @@ static int NWS_endgame_local(Search *search, const int alpha)
 	assert(bit_count(~(search->board.player|search->board.opponent)) <= DEPTH_TO_USE_LOCAL_HASH);
 	assert(SCORE_MIN <= alpha && alpha <= SCORE_MAX);
 
-	SEARCH_STATS(++statistics.n_NWS_endgame);
+	SEARCH_STATS(++statistics.n_NWS_end_local);
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
 
 	// stability cutoff

@@ -178,8 +178,6 @@ int vectorcall mm_solve_1(__m128i OP, const int alpha, const int pos)
 	__m128i flip2;
 	int	score, score2, n_flips;
 
-	SEARCH_STATS(++statistics.n_solve_1);
-
 		// left: look for player LS1B
 	outflank = _mm256_and_si256(P4, lmask);
 		// set below LS1B if P is in lmask
