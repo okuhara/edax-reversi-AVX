@@ -466,17 +466,16 @@ void search_alloc_thread_hash(Search *search)
 	size_t totalsize = (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
 	search->pv_dev[0] = 0;
 #if ENDGAME_HASH56
-	totalsize += (1 << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
+	totalsize += (1u << THREAD_LOCAL_HASH56_SIZE) * (DEPTH_TO_SHALLOW_SEARCH - 5 + 1);
 #endif
 #if ENDGAME_HASH4
-	totalsize += (1 << THREAD_LOCAL_HASH4_SIZE);
+	totalsize += (1u << THREAD_LOCAL_HASH4_SIZE);
 #endif
-	search->thread_hash.hash = base = mm_malloc(totalsize * sizeof (Hash));
+	search->thread_hash = base = mm_malloc(totalsize * sizeof (Hash));
 	if (base == NULL) {
 		fatal_error("Cannot allocate a thread hash\n");
 	}
-	search->thread_hash.n_hash = totalsize;	// for all local hash tables; used in hash_cleanup only
-	hash_cleanup(&search->thread_hash);
+	hash_wipe(base, totalsize);	// for all local hash tables
 	base += (1u << THREAD_LOCAL_HASH_SIZE) * (DEPTH_TO_USE_LOCAL_HASH - DEPTH_TO_SHALLOW_SEARCH);
 #if ENDGAME_HASH56
 	search->thread_hash56 = base;
@@ -622,7 +621,7 @@ void search_free(Search *search)
 	hash_free(&search->pv_table);
 	hash_free(&search->shallow_table);
 	// eval_free(search->eval);
-	mm_free(search->thread_hash.hash);
+	mm_free(search->thread_hash);
 
 	task_stack_free(search->tasks);
 	free(search->tasks);

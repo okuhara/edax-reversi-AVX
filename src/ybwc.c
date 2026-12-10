@@ -604,7 +604,7 @@ static Search* task_search_create(Task *task)
  */
 static void task_search_destroy(Search *search)
 {
-	mm_free(search->thread_hash.hash);
+	mm_free(search->thread_hash);
 	// eval_free(search->eval);
 	spin_free(&search->spin);
 	mm_free(search);

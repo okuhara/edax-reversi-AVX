@@ -590,9 +590,8 @@ static int NWS_endgame_local(Search *search, const int alpha)
 
 	if (movelist.n_moves > 0) {
 		// transposition cutoff
-		// hash_get(&search->thread_hash, &hashboard.bb, hash_code, &hash_data.data)
 		unsigned char hashmove[2] = { NOMOVE, NOMOVE };
-		Hash *hash_entry = search->thread_hash.hash + (1u << THREAD_LOCAL_HASH_SIZE) * (search->eval.n_empties - DEPTH_TO_SHALLOW_SEARCH - 1)
+		Hash *hash_entry = search->thread_hash + (1u << THREAD_LOCAL_HASH_SIZE) * (search->eval.n_empties - DEPTH_TO_SHALLOW_SEARCH - 1)
 			+ (board_get_hash_code(&hashboard.bb) & ((1u << THREAD_LOCAL_HASH_SIZE) - 1));
 		if (vhash_get_or_reset_local(hash_entry, hashboard)) {	// (6%)
 			hashmove[0] = hash_entry->data.rec.move[0];

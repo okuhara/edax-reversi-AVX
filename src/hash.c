@@ -89,22 +89,18 @@ void hash_init(HashTable *hash_table, const unsigned long long size)
 }
 
 /**
- * @brief Clear the hashtable memory.
+ * @brief Clear the hashtable memory (for global hash and local hash).
  *
  * Set all hash table entries to zero.
  * @param hash_table Hash table to clear.
  */
-void hash_cleanup(HashTable *hash_table)
+void hash_wipe(Hash *pHash, unsigned int n_hash)
 {
-	unsigned int i = 0, imax = hash_table->n_hash;
-	Hash *pHash = hash_table->hash;
-
-	assert(hash_table != NULL && hash_table->hash != NULL);
-
-	// info("[Cleaning hashtable]\n");	// called too many for local hash
+	unsigned int i = 0;
+	assert(pHash != NULL);
 
   #if defined(hasSSE2) || defined(USE_MSVC_X86)
-	if (hasSSE2 && (sizeof(Hash) == 24) && (((size_t) pHash & 0x1f) == 0) && (imax > 7)) {
+	if (hasSSE2 && (sizeof(Hash) == 24) && (((size_t) pHash & 0x1f) == 0) && (n_hash > 7)) {
 		for (; i < 4; ++i, ++pHash) {
 			HASH_COLLISIONS(pHash->key = 0;)
 			pHash->board.player = pHash->board.opponent = 0;
@@ -114,7 +110,7 @@ void hash_cleanup(HashTable *hash_table)
 		__m256i d0 = _mm256_load_si256((__m256i *)(pHash - 4));
 		__m256i d1 = _mm256_load_si256((__m256i *)(pHash - 4) + 1);
 		__m256i d2 = _mm256_load_si256((__m256i *)(pHash - 4) + 2);
-		for (i = 4; i < imax - 3; i += 4, pHash += 4) {
+		for (i = 4; i < n_hash - 3; i += 4, pHash += 4) {
 			_mm256_stream_si256((__m256i *) pHash, d0);
 			_mm256_stream_si256((__m256i *) pHash + 1, d1);
 			_mm256_stream_si256((__m256i *) pHash + 2, d2);
@@ -123,7 +119,7 @@ void hash_cleanup(HashTable *hash_table)
 		__m128i d0 = _mm_load_si128((__m128i *)(pHash - 4));
 		__m128i d1 = _mm_load_si128((__m128i *)(pHash - 4) + 1);
 		__m128i d2 = _mm_load_si128((__m128i *)(pHash - 4) + 2);
-		for (i = 4; i < imax - 1; i += 2, pHash += 2) {
+		for (i = 4; i < n_hash - 1; i += 2, pHash += 2) {
 			_mm_stream_si128((__m128i *) pHash, d0);
 			_mm_stream_si128((__m128i *) pHash + 1, d1);
 			_mm_stream_si128((__m128i *) pHash + 2, d2);
@@ -132,11 +128,24 @@ void hash_cleanup(HashTable *hash_table)
 		_mm_sfence();
 	}
   #endif
-	for (; i < imax; ++i, ++pHash) {
+	for (; i < n_hash; ++i, ++pHash) {
 		HASH_COLLISIONS(pHash->key = 0;)
 		pHash->board.player = pHash->board.opponent = 0; 
 		pHash->data = HASH_DATA_INIT;
 	}
+}
+
+/**
+ * @brief Clear the hashtable memory.
+ *
+ * Set all hash table entries to zero.
+ * @param hash_table Hash table to clear.
+ */
+void hash_cleanup(HashTable *hash_table)
+{
+	assert(hash_table != NULL);
+	info("[Cleaning hashtable]\n");
+	hash_wipe(hash_table->hash, hash_table->n_hash);
 	hash_table->date = 0;
 }
 

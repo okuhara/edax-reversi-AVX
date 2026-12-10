@@ -76,7 +76,7 @@ typedef struct Search {
 	HashTable hash_table;                         /**< hashtable */
 	HashTable pv_table;                           /**< hashtable for the pv */
 	HashTable shallow_table;                      /**< hashtable for short search */
-	HashTable thread_hash;                        /**< thread local hash */
+	Hash *thread_hash;                            /**< thread local hash */
 	Hash *thread_hash4;                           /**< thread local hash for 4 empties (ENDGAME_HASH4) */
 	Hash *thread_hash56;                          /**< thread local hash for 5 and 6 empties (ENDGAME_HASH56) */
 	Random random;                                /**< random generator */

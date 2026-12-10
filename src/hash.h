@@ -91,6 +91,7 @@ typedef struct HashStoreData {
 
 void hash_move_init(void);
 void hash_init(HashTable*, const unsigned long long);
+void hash_wipe(Hash *, unsigned int);
 void hash_cleanup(HashTable*);
 void hash_renew(HashTable*);
 void hash_free(HashTable*);
