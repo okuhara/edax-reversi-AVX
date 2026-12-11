@@ -205,6 +205,7 @@ void node_wait_slaves(Node* node)
 {
 	int i;
 
+	MSC_VZEROUPPER;
 	lock(&node->lock);
 	// stop slaves ?
 	if ((node->alpha >= node->beta || search_get_state(node->search) != RUNNING) && node->n_slave) {
@@ -239,8 +240,8 @@ void node_wait_slaves(Node* node)
 	// a node above (STOP_PARALLEL_SEARCH), or from search_stop_all(), stays.
 	if (node->stop_point) {
 		spin_lock(&node->search->spin);
-		if (search_get_state(node->search) == STOP_PARALLEL_CUT) {
-			search_set_state(node->search, RUNNING);
+		if (node->search->stop == STOP_PARALLEL_CUT) {
+			node->search->stop = RUNNING;
 			YBWC_STATS(atomic_add(&statistics.n_wake_up, 1);)
 		}
 		node->stop_point = false; // (under the lock of the search: the tasks that start read it, see task_search)
@@ -400,19 +401,20 @@ void task_search(Task *task)
 	Eval eval0;
 	Board board0;
 	Stop stop;
-	int i;
+	int i, s, d;
 
 	if (task->lazy_depth) { // a lazy helper (search-b): deeper or more selective searches of the root, for the hash table only
 		if (task->lazy_sel >= 0) {
-			for (int s = task->lazy_sel; !search->stop && s <= search->options.selectivity; ++s) {
+			for (s = task->lazy_sel; !search->stop && s <= search->options.selectivity; ++s) {
 				search->selectivity = s;
 				PVS_midgame(search, SCORE_MIN, SCORE_MAX, task->lazy_depth, NULL);
 			}
 		} else {
-			for (int d = task->lazy_depth; !search->stop && d < search->eval.n_empties; d += 2) {
+			for (d = task->lazy_depth; !search->stop && d < search->eval.n_empties; d += 2) {
 				PVS_midgame(search, SCORE_MIN, SCORE_MAX, d, NULL);
 			}
 		}
+		MSC_VZEROUPPER;
 		task->lazy_depth = 0;
 		task->lazy_sel = -1;
 		search_set_state(search, STOP_END);
@@ -438,7 +440,7 @@ void task_search(Task *task)
 	// - the task was stopped (search_stop_all) between its creation and now: it stays stopped (it used to
 	//   take the state read just before, and to run although the search above it was stopped).
 	spin_lock(&node->search->spin); // (its stop state and the stop points of its nodes do not change meanwhile)
-	stop = search_get_state(node->search);
+	stop = node->search->stop;
 	if (stop == STOP_PARALLEL_CUT) {
 		const Node *n;
 		stop = RUNNING;
@@ -451,7 +453,7 @@ void task_search(Task *task)
 	}
 	spin_unlock(&node->search->spin);
 	spin_lock(&search->spin);
-	if (search_get_state(search) == STOP_END) search_set_state(search, stop);
+	if (search->stop == STOP_END) search->stop = stop;
 	spin_unlock(&search->spin);
 
 	YBWC_STATS(++task->n_calls;)
@@ -480,6 +482,7 @@ void task_search(Task *task)
 			move->score = search_bound(search, move->score);
 			log_current_move(&search_log, search, move, alpha, node->beta, true);
 		}
+		MSC_VZEROUPPER;
 
 		lock(&node->lock);
 		if (search_get_state(search) == RUNNING && move->score > node->bestscore) {
@@ -494,9 +497,9 @@ void task_search(Task *task)
 				ybwc_store(&node->alpha, node->bestscore);
 				if (node->alpha >= node->beta && search_get_state(node->search) == RUNNING) { // stop the master thread?
 					spin_lock(&node->search->spin); // (see node_wait_slaves)
-					if (search_get_state(node->search) == RUNNING) {
+					if (node->search->stop == RUNNING) {
 						node->stop_point = true;
-						search_set_state(node->search, STOP_PARALLEL_CUT);
+						node->search->stop = STOP_PARALLEL_CUT;
 						YBWC_STATS(atomic_add(&statistics.n_stopped_master, 1);)
 					}
 					spin_unlock(&node->search->spin);
@@ -533,7 +536,6 @@ void task_search(Task *task)
 		condition_broadcast(&node->cond);
 	unlock(&node->lock);
 }
-
 
 /**
  * @brief The main loop run by a task.

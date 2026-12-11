@@ -736,6 +736,7 @@ void search_clone(Search *search, Search *master)
 	spin_unlock(&master->spin);
 	search->parent = master;
 	search->master = master->master;
+	MSC_VZEROUPPER;
 }
 
 /**

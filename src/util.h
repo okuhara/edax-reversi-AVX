@@ -538,4 +538,12 @@ typedef struct Log {
 	#define	ATOMIC	volatile
 #endif
 
+/** vzeroupper */
+// AVX to SSE transition points checked with VC 19.52 d2vzeroupper- build and sde -ast.
+#if defined(_MSC_VER) && defined(__AVX__) // && d2vzeroupper-
+	#define	MSC_VZEROUPPER	_mm256_zeroupper()
+#else
+	#define	MSC_VZEROUPPER
+#endif
+
 #endif // EDAX_UTIL_H

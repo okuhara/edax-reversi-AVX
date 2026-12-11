@@ -115,6 +115,7 @@ void hash_wipe(Hash *pHash, unsigned int n_hash)
 			_mm256_stream_si256((__m256i *) pHash + 1, d1);
 			_mm256_stream_si256((__m256i *) pHash + 2, d2);
 		}
+		MSC_VZEROUPPER;
     #else
 		__m128i d0 = _mm_load_si128((__m128i *)(pHash - 4));
 		__m128i d1 = _mm_load_si128((__m128i *)(pHash - 4) + 1);
