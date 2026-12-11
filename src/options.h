@@ -88,8 +88,9 @@ typedef struct {
 	bool auto_swap;                       /**< change computer's side after each game */
 	bool auto_quit;                       /**< quit when game is over */
 	int repeat;                           /**< repeat 'n' games (before quitting)*/
+
 	int book_save_interval;               /**< minutes between timed book saves; 0 disables them */
-	int book_deviate_save_rounds;          /**< productive deviate rounds between saves; 0 means completion only */
+	int book_deviate_save_rounds;         /**< productive deviate rounds between saves; 0 means completion only */
 	bool book_merge_auto_save;            /**< save the book to "<book-file>.mrg" after each successful book merge */
 	bool hash_table_auto;                 /**< choose hash_table_size from the thread count and the memory size */
 	int book_expand_tasks;                /**< book positions expanded at the same time (each search uses n_task / book_expand_tasks threads); 0 = auto */

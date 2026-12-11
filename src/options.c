@@ -82,6 +82,7 @@ Options options = {
 	false, //auto learn
 	false, //auto quit
 	0, //repeat
+
 	60, // minutes between timed book saves
 	1, // save after every productive deviate round by default
 	true, // save the merged book after book merge
@@ -104,13 +105,27 @@ Options options = {
 	// search-b (2026-11-22): all off, the search of v4.5.5-nikque.32
 	// v4.5.5-nikque.33: the time of Edax a move, stretched after a fail low (time_ext), and the sort with the evaluation from
 	// the depth 7: fixed, with no option (as in Heath; they change the time and the order of the moves only)
-	.time_ext = 1, .time_ext_max = 2.0, .time_ext_h = 0.5,
-	.time_stop_master = true, // (a fault of nikque.32 and before: see search_check_timeout)
-	.sort_eval_shift = {1, 0, 0}, .sort_min_depth = 7,
-	.split_probe = true,
-	.pc_r = 1.0, .pc_slope = 1.0, .pc_slope_limit = 12, .pc_slope_min = 0, .pc_end = {0.0}, .pc_dev_d0 = 0, .pc_dev_k = 0.0, .pc_dev_fmin = 1.0, .pc_dev_root = true, .pc_mob = {{0.0}}, .pc_gate = true,
-	.lmr = 0,
-	.lazy = 0, .lazy_min = 16,
+	1, // .time_ext
+	2.0, // .time_ext_max
+	0.5, // .time_ext_h
+	true, //.time_stop_master (a fault of nikque.32 and before: see search_check_timeout)
+	{1, 0, 0}, // .sort_eval_shift
+	7, // .sort_min_depth
+	true, // .split_probe
+	1.0, // .pc_r
+	1.0, // .pc_slope
+	12, // .pc_slope_limit
+	0, // .pc_slope_min
+	{0.0}, // .pc_end
+	0, // .pc_dev_d0
+	0.0, // .pc_dev_k
+	1.0, //.pc_dev_fmin
+	true, // .pc_dev_root
+	{{0.0}}, // .pc_mob
+	true, // .pc_gate
+	0, // .lmr
+	0, // .lazy
+	16, // .lazy_min
 };
 
 /**
