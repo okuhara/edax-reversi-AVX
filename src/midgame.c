@@ -260,19 +260,6 @@ static double probcut_factor(const Search *search, const int depth, const int n_
 	return f;
 }
 
-#ifdef PROBCUT_COUNT
-/* search-b: how often the moves off the principal variation change the (whole discs) margin (build with /D PROBCUT_COUNT) */
-static void probcut_count_dev(const Search *search, const int depth, const int probcut_depth, const int n_moves, const double t, const int probcut_error)
-{
-	const int d = MIN(15, search->pv_dev[search->height]);
-	const double ft = probcut_factor(search, depth, n_moves, false) * t;
-	const double sigma = options.probcut_model ? probcut_sigma(search->eval.n_empties, depth, probcut_depth) : eval_sigma(search->eval.n_empties, depth, probcut_depth);
-	const int without = ft * sigma + RCD;
-	++statistics.n_probcut_dev_try[d];
-	if (without != probcut_error) ++statistics.n_probcut_dev_changed[d];
-}
-#endif
-
 /**
  * @brief Probcut
  *
@@ -313,9 +300,15 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 		assert(probcut_depth > 1 && probcut_depth <= depth - 2 && (probcut_depth & 1) == (depth & 1));
 		const bool sloped = options.pc_slope > 1.0 && depth >= search->eval.n_empties && search->eval.n_empties >= options.pc_slope_min;
 		const double ft = probcut_factor(search, depth, n_moves, true) * t; // (search-b: t with the default options)
-		if (options.probcut_model) probcut_error = ft * probcut_sigma(search->eval.n_empties, depth, probcut_depth) + RCD;	// refit (experimental)
-		else probcut_error = ft * eval_sigma(search->eval.n_empties, depth, probcut_depth) + RCD;
-		PROBCUT_STATS(probcut_count_dev(search, depth, probcut_depth, n_moves, t, probcut_error);)
+		const double sigma = options.probcut_model ? probcut_sigma(search->eval.n_empties, depth, probcut_depth)
+			: eval_sigma(search->eval.n_empties, depth, probcut_depth);
+		probcut_error = ft * sigma + RCD;
+
+		/* search-b: how often the moves off the principal variation change the (whole discs) margin */
+		PROBCUT_STATS(const int d = MIN(15, search->pv_dev[search->height]);)
+		PROBCUT_STATS(const int without = (probcut_factor(search, depth, n_moves, false) * t) * sigma + RCD;)
+		PROBCUT_STATS(++statistics.n_probcut_dev_try[d];)
+		PROBCUT_STATS(if (without != probcut_error) ++statistics.n_probcut_dev_changed[d];)
 
 		// compute evaluation error (i.e. error at depth 0) averaged for both depths
 		eval_score = search_eval_0(search);
@@ -707,7 +700,7 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 			if (search->height <= PV_HASH_HEIGHT) hash_store(&search->pv_table, &search->board, hash_code, &hash_data);
 			hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
 
-			SQUARE_STATS(foreach_move(move, &movelist))
+			SQUARE_STATS(foreach_move(move, movelist))
 			SQUARE_STATS(++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];)
 			SQUARE_STATS(if (node.bestscore > alpha) ++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[node.bestmove]];)
 

@@ -146,8 +146,8 @@ void hash_cleanup(HashTable *hash_table)
 {
 	assert(hash_table != NULL);
 	info("[Cleaning hashtable]\n");
-	hash_wipe(hash_table->hash, hash_table->n_hash);
 	hash_table->date = 0;
+	hash_wipe(hash_table->hash, hash_table->n_hash);
 }
 
 /**
@@ -567,7 +567,7 @@ bool hash_get(HashTable *hash_table, const Board *board, const unsigned long lon
 		HASH_COLLISIONS(	spin_lock(lock);)
 		HASH_COLLISIONS(	if (hash->key == hash_code && !board_equal(board, &hash->board)) {)
 		HASH_COLLISIONS(		++statistics.n_hash_collision;)
-		HASH_COLLISIONS(		printf("key = %llu\n", hash_code);)
+		HASH_COLLISIONS(		printf("\nkey = %llu\n", hash_code);)
 		HASH_COLLISIONS(		board_print(board, WHITE, stdout);)
 		HASH_COLLISIONS(		board_print(&hash->board, WHITE, stdout);)
 		HASH_COLLISIONS(	})

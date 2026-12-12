@@ -60,8 +60,8 @@ void statistics_print(FILE *f)
 
 	if (statistics.n_split_success) {
 		unsigned long long n_helper_nodes = statistics.n_parallel_nodes;
-		fprintf(f, "YBWC:\n");
-		fprintf(f, "nodes splitted:      %12llu (%6.2f%%)\n", statistics.n_split_success, 100.0 * statistics.n_split_success / statistics.n_split_try);
+		fprintf(f, "YBWC:\n"
+		           "nodes splitted:      %12llu (%6.2f%%)\n", statistics.n_split_success, 100.0 * statistics.n_split_success / statistics.n_split_try);
 		fprintf(f, "master helper tasks: %12llu (%6.2f%%)\n", statistics.n_master_helper, 100.0 * statistics.n_master_helper / statistics.n_split_success);
 		fprintf(f, "slave nodes stopped: %12llu (%6.2f%%)\n", statistics.n_stopped_slave, 100.0 * statistics.n_stopped_slave / statistics.n_split_success);
 		fprintf(f, "slave master stopped:%12llu (%6.2f%%) = %12llu\n", statistics.n_stopped_master, 100.0 * statistics.n_stopped_master / statistics.n_split_success, statistics.n_wake_up);
@@ -71,13 +71,12 @@ void statistics_print(FILE *f)
 			fprintf(f, "task %d called %llu times (%llu nodes)\n", i, statistics.n_task[i], statistics.n_task_nodes[i]);
 			n_helper_nodes -= statistics.n_task_nodes[i];
 		}
-		fprintf(f, "helper (%llu nodes)\n", n_helper_nodes);
-		fprintf(f, "\n\n");
+		fprintf(f, "helper (%llu nodes)\n\n\n", n_helper_nodes);
 	}
 
 	if (statistics.n_PVS_root) {
-		fprintf(f, "Search:\n");
-		fprintf(f, "PVS_root          = %12llu\n", statistics.n_PVS_root);
+		fprintf(f, "Search:\n"
+		           "PVS_root          = %12llu\n", statistics.n_PVS_root);
 		fprintf(f, "PVS+NWS_midgame   = %12llu + %12llu\n", statistics.n_PVS_midgame, statistics.n_NWS_midgame);
 		fprintf(f, "PVS_shallow       = %12llu\n", statistics.n_PVS_shallow);
 		fprintf(f, "search_eval_2     = %12llu\n", statistics.n_search_eval_2);
@@ -95,16 +94,17 @@ void statistics_print(FILE *f)
 	}
 
 	if (statistics.n_hash_found) {
-		fprintf(f, "HashTable:\n");
-		fprintf(f, "Probe: %llu   found: %llu (%6.2f%%)\n", statistics.n_hash_search, statistics.n_hash_found, 100.0 * statistics.n_hash_found / statistics.n_hash_search);
+		fprintf(f, "HashTable:\n"
+		           "Probe: %llu   found: %llu (%6.2f%%)\n", statistics.n_hash_search, statistics.n_hash_found, 100.0 * statistics.n_hash_found / statistics.n_hash_search);
 		fprintf(f, "New: %llu   Update: %llu   Ugrade: %llu   Remove: %llu\n",
 			statistics.n_hash_new, statistics.n_hash_update, statistics.n_hash_upgrade, statistics.n_hash_remove);
 	}
 
 	if (statistics.n_hash_n) {
-		fprintf(f, "HashTable collision:\n");
-		fprintf(f, "Probes: %llu   Collisions: %llu (%6.2f%%)\n", statistics.n_hash_n, statistics.n_hash_collision, 100.0 * statistics.n_hash_collision / statistics.n_hash_n);
+		fprintf(f, "HashTable collision:\n"
+		           "Probes: %llu   Collisions: %llu (%6.2fppb)\n", statistics.n_hash_n, statistics.n_hash_collision, 10e9 * statistics.n_hash_collision / statistics.n_hash_n);
 	}
+
 	if (SQUARE_STATS(1) +0) {
 		for (j = 0; j < BOARD_SIZE; ++j) {
 			fprintf(f, "\n%2d: ", j);
@@ -118,21 +118,21 @@ void statistics_print(FILE *f)
 
 	if (CUTOFF_STATS(1) +0) {
 		if (statistics.n_hash_try) {
-			fprintf(f, "Transposition cutoff:\n");
-			fprintf(f, "try = %llu, low cutoff = %llu (%6.2f%%), high cutoff = %llu (%6.2f%%)\n",
+			fprintf(f, "Transposition cutoff:\n"
+			           "try = %llu, low cutoff = %llu (%6.2f%%), high cutoff = %llu (%6.2f%%)\n",
 				statistics.n_hash_try,
 				statistics.n_hash_low_cutoff, 100.0 * statistics.n_hash_low_cutoff / statistics.n_hash_try,
 				statistics.n_hash_high_cutoff, 100.0 * statistics.n_hash_high_cutoff / statistics.n_hash_try);
 		}
 		if (statistics.n_stability_try) {
-			fprintf(f, "Stability cutoff:\n");
-			fprintf(f, "try = %llu, low cutoff = %llu (%6.2f%%)\n",
+			fprintf(f, "Stability cutoff:\n"
+			           "try = %llu, low cutoff = %llu (%6.2f%%)\n",
 				statistics.n_stability_try,
 				statistics.n_stability_low_cutoff, 100.0 * statistics.n_stability_low_cutoff / statistics.n_stability_try);
 		}
 		if (statistics.n_etc_try) {
-			fprintf(f, "(E)nhance (T)ransposition & (S)tability (C)utoff:\n");
-			fprintf(f, "try = %llu, high ETC = %llu (%6.2f%%), high ESC = %llu (%6.2f%%)",
+			fprintf(f, "(E)nhance (T)ransposition & (S)tability (C)utoff:\n"
+			           "try = %llu, high ETC = %llu (%6.2f%%), high ESC = %llu (%6.2f%%)",
 				statistics.n_etc_try,
 				statistics.n_etc_high_cutoff, 100.0 * statistics.n_etc_high_cutoff / statistics.n_etc_try,
 				statistics.n_esc_high_cutoff, 100.0 * statistics.n_esc_high_cutoff / statistics.n_etc_try);
@@ -145,8 +145,8 @@ void statistics_print(FILE *f)
 	}
 
 	if (statistics.n_probcut_try) {
-		fprintf(f, "Probcut:\n");
-		fprintf(f, "\ttry = %llu,\n\tlow cutoff = %llu try (%6.2f%%) %llu success (%6.2f%% (%6.2f%%)),\n\thigh cutoff = %llu try (%6.2f%%) %llu success (%6.2f%% (%6.2f%%))\n",
+		fprintf(f, "Probcut:\n"
+		           "\ttry = %llu,\n\tlow cutoff = %llu try (%6.2f%%) %llu success (%6.2f%% (%6.2f%%)),\n\thigh cutoff = %llu try (%6.2f%%) %llu success (%6.2f%% (%6.2f%%))\n",
 			statistics.n_probcut_try,
 			statistics.n_probcut_low_try, 100.0 * statistics.n_probcut_low_try / statistics.n_probcut_try,
 			statistics.n_probcut_low_cutoff, 100.0 * statistics.n_probcut_low_cutoff / statistics.n_probcut_try, 100.0 * statistics.n_probcut_low_cutoff / statistics.n_probcut_low_try,
@@ -159,8 +159,8 @@ void statistics_print(FILE *f)
 	}
 
 	if (statistics.n_NWS_candidate) {
-		fprintf(f, "NWS candidate as best root move:\n");
-		fprintf(f, "Candidate: %llu, Best Move: %llu (%6.2f%%), Bad Candidate: %llu (%6.2f%%)\n",
+		fprintf(f, "NWS candidate as best root move:\n"
+		           "Candidate: %llu, Best Move: %llu (%6.2f%%), Bad Candidate: %llu (%6.2f%%)\n",
 			statistics.n_NWS_candidate,
 			statistics.n_NWS_candidate - statistics.n_NWS_bad_candidate, (100.0 * (statistics.n_NWS_candidate - statistics.n_NWS_bad_candidate) / statistics.n_NWS_candidate),
 			statistics.n_NWS_bad_candidate, (100.0 * statistics.n_NWS_bad_candidate / statistics.n_NWS_candidate)

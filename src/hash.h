@@ -72,6 +72,9 @@ typedef struct HashTable {
 	Hash *hash;                   /*!< hash table */
 	SpinLock *lock;               /*!< table with locks */
 	unsigned long long hash_mask; /*!< a bit mask for hash entries */
+	HASH_STATS(unsigned long long n_try;)   /*!< number of probe attempt */
+	HASH_STATS(unsigned long long n_found;) /*!< number of succesful probes */
+	HASH_STATS(unsigned long long n_store;) /*!< number of stores */
 	unsigned int lock_mask;       /*!< a bit mask for lock entries */
 	unsigned int n_hash;          /*!< hash table size */
 	int n_lock;                   /*!< number of locks */
