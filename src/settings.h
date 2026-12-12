@@ -86,6 +86,9 @@
 /** enhanced transposition cutoff usage. */
 #define USE_ETC true
 
+/** skip enhanced stability cutoff if edges and full lines are same. */
+// #define USE_ESC_SKIP
+
 /** probcut usage. */
 #define USE_PROBCUT true
 

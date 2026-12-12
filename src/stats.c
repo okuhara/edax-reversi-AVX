@@ -25,71 +25,7 @@ Statistics statistics;
  */
 void statistics_init(void)
 {
-	int i, j;
-
-	statistics.n_hash_upgrade = 0;
-	statistics.n_hash_update = 0;
-	statistics.n_hash_new = 0;
-	statistics.n_hash_remove = 0;
-	statistics.n_hash_search = 0;
-	statistics.n_hash_found = 0;
-	statistics.n_hash_collision = 0;
-	statistics.n_hash_n = 0;
-
-	for (i = 0; i < MAX_THREADS; ++i) {
-		statistics.n_task_nodes[i] = 0;
-		statistics.n_task[i] = 0;
-	}
-	statistics.n_parallel_nodes = 0;
-	statistics.n_nodes = 0;
-	statistics.n_split_try = 0;
-	statistics.n_split_success = 0;
-	statistics.n_master_helper = 0;
-	statistics.n_stopped_slave = 0;
-	statistics.n_stopped_master = 0;
-	statistics.n_waited_slave = 0;
-	statistics.n_wake_up = 0;
-
-	statistics.n_PVS_root = 0;
-	statistics.n_PVS_midgame = 0;
-	statistics.n_NWS_midgame = 0;
-	statistics.n_PVS_shallow = 0;
-	statistics.n_NWS_endgame = 0;
-	statistics.n_NWS_end_local = 0;
-	statistics.n_NWS_shallow = 0;
-	statistics.n_search_solve = 0;
-	statistics.n_search_solve_0 = 0;
-	statistics.n_board_solve_2 = 0;
-	statistics.n_solve_1 = 0;
-	statistics.n_search_solve_3 = 0;
-	statistics.n_search_solve_4 = 0;
-	statistics.n_search_eval_0 = 0;
-	statistics.n_search_eval_1 = 0;
-	statistics.n_search_eval_2 = 0;
-
-	statistics.n_hash_try = 0;
-	statistics.n_hash_low_cutoff = 0;
-	statistics.n_hash_high_cutoff = 0;
-	statistics.n_stability_try = 0;
-	statistics.n_stability_low_cutoff = 0;
-	statistics.n_probcut_try = 0;
-	statistics.n_probcut_low_try = 0;
-	statistics.n_probcut_high_try = 0;
-	statistics.n_probcut_low_cutoff = 0;
-	statistics.n_probcut_high_cutoff = 0;
-	for (int d = 0; d < 16; ++d) statistics.n_probcut_dev_try[d] = statistics.n_probcut_dev_changed[d] = 0;
-	statistics.n_etc_try = 0;
-	statistics.n_etc_high_cutoff = 0;
-	statistics.n_esc_high_cutoff = 0;
-
-	for (j = 0; j < BOARD_SIZE; ++j)
-	for (i = 0; i < 10; ++i) {
-		statistics.n_played_square[j][i] = 0;
-		statistics.n_good_square[j][i] = 0;
-	}
-
-	statistics.n_NWS_candidate = 0;
-	statistics.n_NWS_bad_candidate = 0;
+	memset(&statistics, 0, sizeof(statistics));
 }
 
 /**
@@ -138,7 +74,6 @@ void statistics_print(FILE *f)
 		fprintf(f, "helper (%llu nodes)\n", n_helper_nodes);
 		fprintf(f, "\n\n");
 	}
-	
 
 	if (statistics.n_PVS_root) {
 		fprintf(f, "Search:\n");
@@ -197,10 +132,14 @@ void statistics_print(FILE *f)
 		}
 		if (statistics.n_etc_try) {
 			fprintf(f, "(E)nhance (T)ransposition & (S)tability (C)utoff:\n");
-			fprintf(f, "try = %llu, high ETC = %llu (%6.2f%%), high ESC = %llu (%6.2f%%)\n",
+			fprintf(f, "try = %llu, high ETC = %llu (%6.2f%%), high ESC = %llu (%6.2f%%)",
 				statistics.n_etc_try,
 				statistics.n_etc_high_cutoff, 100.0 * statistics.n_etc_high_cutoff / statistics.n_etc_try,
 				statistics.n_esc_high_cutoff, 100.0 * statistics.n_esc_high_cutoff / statistics.n_etc_try);
+#ifdef USE_ESC_SKIP
+			fprintf(f, ", SC try = %llu, SC skip = %llu", statistics.n_esc_try, statistics.n_esc_skip);
+#endif
+			fputc('\n', f);
 		}
 		fprintf(f, "\n\n");
 	}

@@ -1661,6 +1661,15 @@ bool search_TC_NWS_local(HashData *data, const int alpha, const int ofssolid, in
  * @param score Score to return in case a cutoff is found.
  * @return 'true' if a cutoff is found, 'false' otherwise.
  */
+#ifdef hasSSE2
+	static inline unsigned long long reduce_and_V4DI(V4DI v4) {
+		__m128i v2 = _mm_and_si128(v4.v2[0], v4.v2[1]);
+		return _mm_cvtsi128_si64(_mm_and_si128(v2, _mm_shuffle_epi32(v2, 0x4e)));
+	}
+#else
+	#define reduce_and_V4DI(v)	((v).ull[0] & (v).ull[1] & (v).ull[2] & (v).ull[3])
+#endif
+
 bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_code, const int depth, const int selectivity, const int alpha, int *score)
 {
 	Move *move;
@@ -1673,6 +1682,10 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 	const int beta = alpha + 1;
 	bool use_sc = USE_SC && (alpha <= -NWS_STABILITY_THRESHOLD[search->eval.n_empties - 1]);
 	bool cutoff = false;
+#ifdef USE_ESC_SKIP
+	unsigned long long Ostable, Ostable0 = 0xffffffffffffffff;
+	bool skipsc;
+#endif
 
 	CUTOFF_STATS(++statistics.n_etc_try;)
 	if (use_sc)
@@ -1688,11 +1701,26 @@ bool search_ETC_NWS(Search *search, MoveList *movelist, unsigned long long hash_
 			hash_prefetch(&search->hash_table, etc_hash_code);
 			full = search->eval.full_lines;
 			update_full_lines(&full, next.opponent | next.player, move->x);
-			*score = 2 * get_stability(next.opponent, next.player, &full) - SCORE_MAX;
-			if (*score > alpha) {
-				CUTOFF_STATS(++statistics.n_esc_high_cutoff;)
-				cutoff = true;
-				break;
+#ifdef USE_ESC_SKIP	// skip if edge and full lines same as prev
+			skipsc = false;
+			if (0x007e7e7e7e7e7e00 & (1ull << move->x)) {
+				Ostable = next.opponent & reduce_and_V4DI(full);
+				if (Ostable == Ostable0) {
+					CUTOFF_STATS(++statistics.n_esc_skip;)
+					skipsc = true;
+				}
+				Ostable0 = Ostable;
+			}
+			if (!skipsc)
+#endif
+			{
+				CUTOFF_STATS(++statistics.n_esc_try;)
+				*score = 2 * get_stability(next.opponent, next.player, &full) - SCORE_MAX;
+				if (*score > alpha) {
+					CUTOFF_STATS(++statistics.n_esc_high_cutoff;)
+					cutoff = true;
+					break;
+				}
 			}
 		}
 
