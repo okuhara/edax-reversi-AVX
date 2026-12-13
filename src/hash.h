@@ -61,7 +61,6 @@ typedef struct HashData {
 
 /** Hash  : item stored in the hash table */
 typedef struct Hash {
-	HASH_COLLISIONS(unsigned long long key;)
 	Board board;
 	HashData data;
 } Hash;
@@ -84,7 +83,6 @@ typedef struct HashTable {
 /** HashStoreData : data to store */
 typedef struct HashStoreData {
 	HashData data;
-	HASH_COLLISIONS(unsigned long long hash_code;)
 	int alpha;
 	int beta;
 	int newscore;

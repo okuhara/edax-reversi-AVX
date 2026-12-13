@@ -102,7 +102,6 @@ void hash_wipe(Hash *pHash, unsigned int n_hash)
   #if defined(hasSSE2) || defined(USE_MSVC_X86)
 	if (hasSSE2 && (sizeof(Hash) == 24) && (((size_t) pHash & 0x1f) == 0) && (n_hash > 7)) {
 		for (; i < 4; ++i, ++pHash) {
-			HASH_COLLISIONS(pHash->key = 0;)
 			pHash->board.player = pHash->board.opponent = 0;
 			pHash->data = HASH_DATA_INIT;
 		}
@@ -130,7 +129,6 @@ void hash_wipe(Hash *pHash, unsigned int n_hash)
 	}
   #endif
 	for (; i < n_hash; ++i, ++pHash) {
-		HASH_COLLISIONS(pHash->key = 0;)
 		pHash->board.player = pHash->board.opponent = 0; 
 		pHash->data = HASH_DATA_INIT;
 	}
@@ -328,7 +326,6 @@ static void hash_new(Hash *hash, const Board *board, HashStoreData *storedata)
 {
 	HASH_STATS(if (storedata->data.draft.c.date == hash->data.draft.c.date) ++statistics.n_hash_remove;)
 	HASH_STATS(++statistics.n_hash_new;)
-	HASH_COLLISIONS(hash->key = storedata->hash_code;)
 	hash->board = *board;
 	data_new(&hash->data, storedata);
 }
@@ -351,7 +348,6 @@ static void hash_set(Hash *hash, const Board *board, HashStoreData *storedata)
 	storedata->data.rec.move[1] = NOMOVE;
 	HASH_STATS(if (storedata->data.draft.c.date == hash->data.draft.c.date) ++statistics.n_hash_remove;)
 	HASH_STATS(++statistics.n_hash_new;)
-	HASH_COLLISIONS(hash->key = storedata->hash_code;)
 	hash->board = *board;
 	hash->data = storedata->data;
 	assert(hash->data.rec.bounds.upper >= hash->data.rec.bounds.lower);
@@ -456,10 +452,7 @@ void hash_feed(HashTable *hash_table, const Board *board, const unsigned long lo
 	spin_lock(lock);
 	hash = hash_find_locked(hash_table, hash_table->hash + (hash_code & hash_table->hash_mask), board, &worst);
 	if (hash) hash_reset(hash, storedata);
-	else {
-		HASH_COLLISIONS(storedata->hash_code = hash_code;)
-		hash_set(worst, board, storedata);
-	}
+	else  hash_set(worst, board, storedata);
 	spin_unlock(lock);
 }
 
@@ -502,10 +495,7 @@ void hash_store(HashTable *hash_table, const Board *board, const unsigned long l
 	spin_lock(lock);
 	hash = hash_find_locked(hash_table, hash_table->hash + (hash_code & hash_table->hash_mask), board, &worst);
 	if (hash) hash_update(hash, storedata);
-	else {
-		HASH_COLLISIONS(storedata->hash_code = hash_code;)
-		hash_new(worst, board, storedata);
-	}
+	else  hash_new(worst, board, storedata);
 	spin_unlock(lock);
 }
 
@@ -535,10 +525,7 @@ void hash_force(HashTable *hash_table, const Board *board, const unsigned long l
 	spin_lock(lock);
 	hash = hash_find_locked(hash_table, hash_table->hash + (hash_code & hash_table->hash_mask), board, &worst);
 	if (hash) data_new(&hash->data, storedata);
-	else {
-		HASH_COLLISIONS(storedata->hash_code = hash_code;)
-		hash_new(worst, board, storedata);
-	}
+	else  hash_new(worst, board, storedata);
 	spin_unlock(lock);
 }
 
@@ -562,10 +549,10 @@ bool hash_get(HashTable *hash_table, const Board *board, const unsigned long lon
 	HASH_COLLISIONS(++statistics.n_hash_n;)
 	hash = hash_table->hash + (hash_code & hash_table->hash_mask);
 	for (i = 0; i < HASH_N_WAY; ++i) {
-		HASH_COLLISIONS(if (hash->key == hash_code) {)
+		HASH_COLLISIONS(if (board_get_hash_code(&hash->board) == hash_code) {)
 		HASH_COLLISIONS(	lock = hash_lock(hash_table, hash_code);)
 		HASH_COLLISIONS(	spin_lock(lock);)
-		HASH_COLLISIONS(	if (hash->key == hash_code && !board_equal(board, &hash->board)) {)
+		HASH_COLLISIONS(	if (board_get_hash_code(&hash->board) == hash_code && !board_equal(board, &hash->board)) {)
 		HASH_COLLISIONS(		++statistics.n_hash_collision;)
 		HASH_COLLISIONS(		printf("\nkey = %llu\n", hash_code);)
 		HASH_COLLISIONS(		board_print(board, WHITE, stdout);)
