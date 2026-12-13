@@ -245,6 +245,7 @@ void play_update(Play *play, Move *move)
 	play_force_update(play);
 	board_update(&play->board, move);
 	play->game[play->i_game] = *move;
+	MSC_VZEROUPPER;
 	play->n_game = ++play->i_game;
 	play->time[play->player].spent += real_clock() - play->clock;
 	play->clock = real_clock();
@@ -445,6 +446,7 @@ void play_go(Play *play, const bool update)
 			fatal_error("bad move found: %s\n", move_to_string(move.x, play->player, s_move));
 		}
 		if (options.verbosity) {
+			MSC_VZEROUPPER;
 			if (search->options.separator) puts(search->options.separator);
 			info("[stop thinking] (id.%d)]\n", play->search.id);
 		}
@@ -458,7 +460,6 @@ void play_go(Play *play, const bool update)
 	if (options.play_type != EDAX_TIME_PER_MOVE) play->time[play->player].left -= t_real;
 
 	if (update) play_update(play, &move);
-
 }
 
 /**
@@ -2154,6 +2155,7 @@ void play_print(Play *play, FILE *f)
 	gameover = (mobility[BLACK] + mobility[WHITE] == 0);
 
 	memset(history, 0, 64);
+	MSC_VZEROUPPER;
 	for (i = j = 0; i < play->i_game; i++) {
 		x = play->game[i].x;
 		if (A1 <= x && x <= H8) history[x] = ++j;
@@ -2163,6 +2165,9 @@ void play_print(Play *play, FILE *f)
 	for (i = 0; i < 8; i++) {
 		fputc(i + '1', f);
 		fputc(' ', f);
+#ifdef __clang__
+  #pragma clang loop unroll(disable)	// not to use YMM
+#endif
 		for (j = 0; j < 8; j++) {
 			square = 2 - (wh & 1) - 2 * (bk & 1);
 			if ((square == EMPTY) && (moves & 1))

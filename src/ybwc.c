@@ -266,6 +266,7 @@ void node_update(Node* node, Move *move)
 	const int score = move->score;
 	int i;
 
+	MSC_VZEROUPPER;
 	lock(&node->lock);
 	if (search_get_state(search) == RUNNING && score > node->bestscore) {
 		node->bestscore = score;

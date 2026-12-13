@@ -1240,6 +1240,7 @@ void search_get_movelist(const Search *search, MoveList *movelist)
 		++(movelist->n_moves);
 	}
 	previous->next = NULL;
+	MSC_VZEROUPPER;
 }
 
 #if 0	// inlined

@@ -1058,6 +1058,7 @@ void* search_run(void *v)
 	search->n_lazy = 0;
 	iterative_deepening(search, options.alpha, options.beta);
 	lazy_stop(search);
+	MSC_VZEROUPPER;
 
 	// finalizations
 	search->result->n_nodes = search_count_nodes(search);

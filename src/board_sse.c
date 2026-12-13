@@ -240,6 +240,7 @@ int board_unique(const Board *board, Board *unique)
 	}
 
 	board_check(unique);
+	MSC_VZEROUPPER;
 	return s;
 }
 #endif

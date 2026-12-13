@@ -720,6 +720,7 @@ static void ba_visit_free(BaVisit *v)
 	free(v->slot);
 	if (v->dense) { free(v->dense); ba_dense_release(v->n_index); }
 	memset(v, 0, sizeof *v);
+	MSC_VZEROUPPER;
 }
 
 /** @brief Remove all the marks (the memory is kept). */

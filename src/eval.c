@@ -703,6 +703,7 @@ void eval_open(const char* file)
 			*(pe->S7654[k + 3159]) = w[pp->EVAL_S4[k] + EVAL_PACKED_OFS[11]];
 		}
 		*(pe->S0) = w[EVAL_PACKED_OFS[12]];
+		MSC_VZEROUPPER;
 	}
 
 	fclose(f);

@@ -18,15 +18,6 @@
 #define RCD 0.5
 #endif
 
-void histogram_init(unsigned long long h[129][65])
-{
-	int i, j;
-
-	for (i = 0; i < 129; ++i)
-	for (j = 0; j < 65; ++j)
-		h[i][j] = 0;
-}
-
 void histogram_print(unsigned long long h[129][65]) 
 {
 	int i, j;

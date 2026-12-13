@@ -681,10 +681,13 @@ char* parse_move(const char *string, const Board *board, Move *move)
 		move->x = x;
 		move->flipped = board_flip(board, x);
 		if (move->flipped && !board_is_occupied(board, x)) {
+			MSC_VZEROUPPER;
 			return word + 2;
 		} else if (board_is_pass(board)) {
-			if (x == PASS)
+			if (x == PASS) {
+				MSC_VZEROUPPER;
 				return word + 2;
+			}
 			move->x = PASS;
 			move->flipped = 0;
 		} else {
@@ -692,6 +695,7 @@ char* parse_move(const char *string, const Board *board, Move *move)
 			move->flipped = 0;
 		}
 	}
+	MSC_VZEROUPPER;
 	return (char*) string;
 }
 

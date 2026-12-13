@@ -428,6 +428,7 @@ static void ui_play_print(Play *play, FILE *f)
 	play_print(play, f);
 	if (play_is_game_over(play)) fputs("\n*** Game Over ***\n", f);
 	putc('\n', f);
+	MSC_VZEROUPPER;
 }
 
 /**
@@ -444,7 +445,7 @@ void ui_loop_edax(UI *ui)
 	int repeat = options.repeat;
 	bool input_ended = false;
 
-	histogram_init(histogram);
+	memset(histogram, 0, sizeof(histogram));
 
 	// loop forever
 	for (;;) {
@@ -458,6 +459,7 @@ void ui_loop_edax(UI *ui)
 
 		// edax turn ? (automatic play mode)
 		if (!ui_event_exist(ui) && !play_is_game_over(play) && (ui->mode == !play->player || ui->mode == 2)) {
+			MSC_VZEROUPPER;
 			putchar('\n');
 			play_go(play, true);
 			ui_output_lock(); printf("\nEdax plays "); move_print(play_get_last_move(play)->x, 0, stdout); putchar('\n'); ui_output_unlock(false);

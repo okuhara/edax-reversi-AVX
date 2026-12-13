@@ -1143,8 +1143,10 @@ bool board_is_pass(const Board *board)
  */
 bool board_is_game_over(const Board *board)
 {
-	return !can_move(board->player, board->opponent) &&
+	bool over = !can_move(board->player, board->opponent) &&
 		!can_move(board->opponent, board->player);
+	MSC_VZEROUPPER;
+	return over;
 }
 
 /**

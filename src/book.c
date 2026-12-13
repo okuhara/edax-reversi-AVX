@@ -898,6 +898,7 @@ static void position_get_random_move(const Position *position, const Board *boar
 	}
 
 	*move = *m;
+	MSC_VZEROUPPER;
 }
 
 /**
@@ -3514,6 +3515,7 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long sta
 		loaded->n_nodes += (unsigned int) a->n;
 	}
 	loaded->stats.n_nodes = loaded->n_nodes;
+	MSC_VZEROUPPER;
 	return true;
 }
 
@@ -3574,6 +3576,7 @@ bool book_load(Book *book, const char *file)
 		int r, j;
 		loaded.search = book->search;
 		loaded.epoch = 1;
+		MSC_VZEROUPPER;
 
 		info("[Loading book from %s...", file);
 		r = fread(&header_edax, sizeof (unsigned int), 1, f);
@@ -3656,6 +3659,7 @@ bool book_load(Book *book, const char *file)
 						pool[used] = p;
 						pool[used].state = loaded.epoch | POSITION_DONE;
 						++used; ++a->n; ++loaded.n_nodes; ++loaded.stats.n_nodes;
+						MSC_VZEROUPPER;
 					} else {
 						position_free(&p); // duplicated position: the count check below fails
 					}
@@ -3688,6 +3692,7 @@ bool book_load(Book *book, const char *file)
 		book_unread_remove(book_unread_find(file));
 		if (book_replaced_file && strcmp(file, book_replaced_file) == 0) book_set_replaced_file(NULL); // (the book in memory is the one of the file again)
 		*book = loaded;
+		MSC_VZEROUPPER;
 		return true;
 
 book_load_failed:
@@ -7564,6 +7569,7 @@ bool book_get_random_move(Book *book, const Board *board, Move *move, const int 
 bool book_get_random_move_with(Book *book, const Board *board, Move *move, const int randomness, Random *random)
 {
 	Position *position = book_probe(book, board);
+	MSC_VZEROUPPER;
 	if (position) {
 		position_get_random_move(position, board, move, random, randomness);
 		return move->x != NOMOVE; // (no legal move within the margin: the caller searches)

@@ -253,6 +253,7 @@ static void obf_search(Search *search, OBF *obf, int n)
 	} else if (options.verbosity == 1) printf("%3d|", n);
 
 	search_run(search);
+	MSC_VZEROUPPER;
 
 	if (options.verbosity) {
 		if (options.verbosity == 1) {
