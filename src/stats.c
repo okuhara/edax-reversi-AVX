@@ -106,7 +106,7 @@ void statistics_print(FILE *f)
 	}
 
 	if (SQUARE_STATS(1) +0) {
-		for (j = 0; j < BOARD_SIZE; ++j) {
+		for (j = 1; j < BOARD_SIZE; ++j) {
 			fprintf(f, "\n%2d: ", j);
 			for (i = 0; i < 9; ++i) {
 				if (statistics.n_played_square[j][i])

@@ -701,7 +701,7 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 			hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
 
 			SQUARE_STATS(foreach_move(move, movelist))
-			SQUARE_STATS(++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];)
+			SQUARE_STATS(	++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];)
 			SQUARE_STATS(if (node.bestscore > alpha) ++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[node.bestmove]];)
 
 			assert(SCORE_MIN <= node.bestscore && node.bestscore <= SCORE_MAX);
@@ -869,6 +869,10 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 				vhash_get_or_reset_local(localhash, hashboard);
 				hash_update_local(localhash, alpha, beta, node.bestscore, node.bestmove);
 			}
+
+			SQUARE_STATS(foreach_move(move, movelist))
+			SQUARE_STATS(	++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];)
+			SQUARE_STATS(if (node.bestscore > alpha) ++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[node.bestmove]];)
 
 		} else {
 			node.bestscore = alpha;

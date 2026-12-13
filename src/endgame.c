@@ -412,11 +412,10 @@ static inline unsigned long long lone_empties(vBoard b)
 static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 {
 	unsigned long long moves, prioritymoves, tier2moves;
-	int x, prev, score, bestscore;
+	int x, prev, score, bestscore, ofssolid = 0;
 	// const int beta = alpha + 1;
 	Hash *hash_entry56;
 	vBoard board0, hashboard;
-	int ofssolid = 0;
 	unsigned int parity0;
 
 	assert(SCORE_MIN <= alpha && alpha <= SCORE_MAX);
@@ -636,6 +635,10 @@ static int NWS_endgame_local(Search *search, const int alpha)
 		assert(board_equal(&hashboard.bb, &hash_entry->board));
 		hash_update_local(hash_entry, alpha - ofssolid, alpha - ofssolid + 1, bestscore - ofssolid, bestmove);
 
+		SQUARE_STATS(foreach_move(move, movelist))
+		SQUARE_STATS(	++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];)
+		SQUARE_STATS(if (bestscore > alpha) ++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[bestmove]];)
+
 	} else {	// (1%)
 		if (can_move(search->board.opponent, search->board.player)) { // pass
 			search_pass(search);
@@ -646,12 +649,6 @@ static int NWS_endgame_local(Search *search, const int alpha)
 		}
 	}
 
-	if (SQUARE_STATS(1) + 0) {
-		foreach_move(move, movelist)
-			++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];
-		if (bestscore > alpha && movelist.n_moves > 0) // (the square of the best move: up to v4.5.5-nikque.15 the score was the index)
-			++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[bestmove]];
-	}
  	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
  	assert(search->stop || (bestscore & 1) == 0); // (a search that was stopped returns alpha: after a pass, alpha + 1 comes here)
 	return bestscore;
@@ -750,6 +747,11 @@ int NWS_endgame(Search *search, const int alpha)
 		hash_data.newscore = bestscore;
 		hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
 
+		SQUARE_STATS(foreach_move(move, movelist))
+		SQUARE_STATS(	++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];)
+		SQUARE_STATS(if (bestscore > alpha))
+		SQUARE_STATS(	++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[hash_data.data.rec.move[0]]];)
+
 	} else {	// (1%)
 		if (can_move(search->board.opponent, search->board.player)) { // pass
 			search_pass(search);
@@ -760,12 +762,6 @@ int NWS_endgame(Search *search, const int alpha)
 		}
 	}
 
-	if (SQUARE_STATS(1) + 0) {
-		foreach_move(move, movelist)
-			++statistics.n_played_square[search->eval.n_empties][SQUARE_TYPE[move->x]];
-		if (bestscore > alpha && movelist.n_moves > 0) // (the square of the best move: up to v4.5.5-nikque.15 the score was the index)
-			++statistics.n_good_square[search->eval.n_empties][SQUARE_TYPE[hash_data.data.rec.move[0]]];
-	}
  	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
  	assert(search->stop || (bestscore & 1) == 0); // (a search that was stopped returns alpha: after a pass, alpha + 1 comes here)
 	return bestscore;
