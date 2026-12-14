@@ -1179,6 +1179,7 @@ static void position_link(Position *position, Book *book)
 			book_add_link(book, position, &link);
 		}
 	}
+	MSC_VZEROUPPER;
 }
 
 static bool position_remove_links(Position*, Book*);
@@ -4424,6 +4425,7 @@ static inline void child_probe_moves(ChildProbe *c, const Book *book, const Posi
 		child_probe_add(c, book, &next, PASS);
 	}
 	child_probe_fetch(c);
+	MSC_VZEROUPPER;
 }
 
 /**
@@ -4460,6 +4462,7 @@ static void book_link_find(BookTask *task)
 		}
 		book_task_add_done(task, a->n);
 	}
+	MSC_VZEROUPPER;
 }
 
 /**
@@ -4658,6 +4661,7 @@ static void book_link_plan(Book *book, const BookTask *task, const int n)
 			if (leaf_search_needed(n_link, n_moves, value == -SCORE_INF)) plan_job_add(book_plan, &p->board, links, pass, p->level);
 		}
 	}
+	MSC_VZEROUPPER;
 }
 
 /**
@@ -4682,6 +4686,7 @@ static void book_link_tasks(Book *book, const bool exact)
 	long long j, n_items = 0, i_item = 0, next = real_clock() + 1000;
 	bool first = true, oom = false, plan = false;
 
+	MSC_VZEROUPPER;
 	bprint("Linking book...\r");
 	n = book_parallel(book, exact ? book_link_find : book_link_find_missing, task, "Linking book");
 	for (i = 0; i < n; ++i) { n_items += task[i].n; oom = oom || task[i].oom; }
@@ -4740,6 +4745,7 @@ static void book_link_tasks(Book *book, const bool exact)
 		}
 	}
 	if (plan) book_plan_end(book);
+	MSC_VZEROUPPER;
 	book_tasks_free(task, n);
 	merge_hint_free();
 	if (changed.n) {
@@ -7937,6 +7943,7 @@ static PlanNode* plan_node_add(BookPlan *plan, const PlanNode *node)
 		plan->node = n; plan->node_size = size;
 	}
 	plan->node[plan->n_node] = *node;
+	MSC_VZEROUPPER;
 	if (!plan_index_add(plan, &plan->node_index, &plan->node_mask, plan->n_node + 1, false)) { plan->failed = true; return NULL; }
 	return plan->node + plan->n_node++;
 }
@@ -8057,6 +8064,7 @@ void book_plan_board(Book *book, const Board *board)
 			links = plan_links(plan, book, board, &pass);
 			n_link = bit_count(links) + pass;
 			n_moves = get_mobility(board->player, board->opponent);
+			MSC_VZEROUPPER;
 			if (leaf_search_needed(n_link, n_moves, true)) plan_job_add(plan, board, links, pass, book->options.level); // (a new position has no score)
 			new_node.links = plan_links(plan, book, &unique, &new_node.pass);
 			new_node.leaf = PLAN_LEAF_UNKNOWN;
@@ -8090,6 +8098,7 @@ void book_plan_board(Book *book, const Board *board)
 			node->no_score = false;
 		}
 	}
+	MSC_VZEROUPPER;
 }
 
 /**
@@ -8354,6 +8363,7 @@ static int position_search_planned(Position *position, Book *book)
 			r |= position_search_with(position, book_search(book));
 		}
 	}
+	MSC_VZEROUPPER;
 	return r;
 }
 

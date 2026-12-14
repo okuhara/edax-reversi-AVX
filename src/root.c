@@ -463,6 +463,7 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 
 	}
 
+	MSC_VZEROUPPER;
 	node_free(&node);
 
 	return node.bestscore;
