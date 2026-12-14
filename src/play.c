@@ -2123,7 +2123,7 @@ void play_adjust_time(Play *play, const int left, const int extra)
  */
 void play_print(Play *play, FILE *f)
 {
-	int i, j, x, discs[2], mobility[2], square;
+	int i, j, x, discs[2], mobility[2], square, rspc;
 	char history[64];
 	const char color[5] = "?*O-.";
 	const char big_color[3][4] = {"|##", "|()", "|  "};
@@ -2179,36 +2179,40 @@ void play_print(Play *play, FILE *f)
 			moves >>= 1;
 		}
 		fputc(i + '1', f);
+		fputs("  ", f);
 
+		rspc = 4;
 		switch(i) {
 		case 0:
-			fputs("  ", f); time_print(play->time[BLACK].spent, true, f); fputs("       ", f);
+			time_print(play->time[BLACK].spent, true, f);
+			rspc = 8;
 			break;
 		case 1:
-			fprintf(f, "   %2d discs  %2d moves   ", discs[BLACK], mobility[BLACK]);
+			fprintf(f, "%3d discs  %2d moves", discs[BLACK], mobility[BLACK]);
 			break;
 		case 3:
-			if (gameover) fprintf(f, "       Game over        ");
-			else fprintf(f, "  ply %2d (%2d empties)   ", play->i_game + 1, board_count_empties(&play->board));
+			if (gameover) fputs("     Game over     ", f);
+			else fprintf(f, "ply %2d (%2d empties)", play->i_game + 1, board_count_empties(&play->board));
 			break;
 		case 4:
 			if (gameover) {
-				if (discs[BLACK] > discs[WHITE]) fprintf(f, "       %s won        ", player[BLACK]);
-				else if (discs[BLACK] < discs[WHITE]) fprintf(f, "       %s won        ", player[WHITE]);
-				else fprintf(f, "          draw          ");
-			} else fprintf(f, "    %s's turn (%c)    ", player[p], color[p + 1]);
+				if (discs[BLACK] == discs[WHITE]) fputs("        draw       ", f);
+				else fprintf(f, "%10s won     ", (discs[BLACK] > discs[WHITE]) ? player[BLACK] : player[WHITE]);
+			} else fprintf(f, "%7s's turn (%c) ", player[p], color[p + 1]);
 			break;
 		case 6:
-			fprintf(f, "   %2d discs  %2d moves   ", discs[WHITE], mobility[WHITE]);
+			fprintf(f, "%3d discs  %2d moves", discs[WHITE], mobility[WHITE]);
 			break;
 		case 7:
-			fputs("  ", f); time_print(play->time[WHITE].spent, true, f); fputs("       ", f);
+			time_print(play->time[WHITE].spent, true, f);
+			rspc = 8;
 			break;
 		default:
-			fputs("                        ", f);
+			rspc = 23;
 			break;
 		}
-		fputc(i + '1', f); fputc(' ', f);
+
+		fprintf(f, "%*d ", rspc, i + 1);
 		for (j = 0; j < 8; j++){
 			x = i * 8 + j;
 			if (history[x])
@@ -2218,7 +2222,7 @@ void play_print(Play *play, FILE *f)
 			wh0 >>= 1;
 			bk0 >>= 1;
 		}
-		fprintf(f, "| %1d\n", i + 1);
+		fprintf(f, "|%2d\n", i + 1);
 	}
 	fputs("  A B C D E F G H            WHITE            A  B  C  D  E  F  G  H\n", f);
 	fflush(f);
