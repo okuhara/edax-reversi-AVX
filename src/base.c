@@ -665,7 +665,7 @@ void wthor_test(const char *file, Search *search)
 					warn("Wrong pv:\n");
 					board_print(&board, player, stderr);
 					fprintf(stderr, "setboard %s\nplay ", board_to_string(&board, player, s));
-					line_print(&pv, 200, " ", stderr);
+					line_print(&pv, 200, ' ', stderr);
 					putc('\n', stderr); putc('\n', stderr);
 					assert(false); // stop here when debug is on
 				}
@@ -1494,7 +1494,7 @@ static void complete_run(void *v, Search *search, const Board *board, const int 
 		w->run_tasks = 0;
 		n = w->want;
 		unlock(&s->lock);
-		if (search->stop != STOP_ON_DEMAND || n <= w->n_tasks) break; // the search ended by itself
+		if (search_get_state(search) != STOP_ON_DEMAND || n <= w->n_tasks) break; // the search ended by itself
 		search->options.keep_date = true; // searched again with more threads, and what the hash tables kept
 	}
 	search->options.keep_date = false;

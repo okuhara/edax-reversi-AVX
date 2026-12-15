@@ -45,7 +45,7 @@ static void xboard_observer(Result *result)
 	printf("%10lld ", result->n_nodes);
 	if (result->selectivity < 5) printf("@%2d%% ", selectivity_table[result->selectivity].percent);
 	if (result->book_move) putchar('(');
-	line_print(&result->pv, -200, " ", stdout);
+	line_print(&result->pv, -200, ' ', stdout);
 	if (result->book_move) putchar(')');
 	putchar('\n');
 	fflush(stdout);
@@ -57,7 +57,7 @@ static void xboard_observer(Result *result)
 		fprintf(xboard_log.f, "%10lld ", result->n_nodes);
 		if (result->selectivity < 5) fprintf(xboard_log.f, "@%2d%% ", selectivity_table[result->selectivity].percent);
 		if (result->book_move) fputc('(', xboard_log.f);
-		line_print(&result->pv, -200, " ", xboard_log.f);
+		line_print(&result->pv, -200, ' ', xboard_log.f);
 		if (result->book_move) fputc(')', xboard_log.f);
 		putc('\n', xboard_log.f);
 		fflush(xboard_log.f);
@@ -311,7 +311,7 @@ static void xboard_go(UI *ui, XBoardStats *stats, long long increment)
 		fprintf(xboard_log.f, "edax search> time spent = %.2f; depth reached = %d@%d%%; nodes = %lld\n",
 			0.001 * result->time,  result->depth, selectivity_table[result->selectivity].percent, result->n_nodes);
 		fprintf(xboard_log.f, "edax search> best score = %d; pv = ", result->score);
-		line_print(&result->pv, 100, NULL, xboard_log.f);
+		line_print(&result->pv, 100, 0, xboard_log.f);
 		putc('\n', xboard_log.f);
 		fflush(xboard_log.f);
 	}

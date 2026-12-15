@@ -93,7 +93,7 @@ void line_init(Line*, const int);
 bool line_push(Line*, const int);
 void line_pop(Line*);
 void line_copy(Line*, const Line*, const int);
-void line_print(const Line*, int, const char*, FILE*);
+void line_print(const Line*, int, const char, FILE*);
 char* line_to_string(const Line *line, int n, const char*, char *string);
 
 /** HashTable of position + move */

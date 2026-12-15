@@ -36,7 +36,7 @@ void play_init(Play *play, Book *book)
 	play->search.stop_pending = &play->stop_pending; // (a stop before the search began: see search_run)
 	play->book = book;
 	board_init(&play->initial_board);
-	play->search.options.header = " depth|score|       time   |  nodes (N)  |   N/s    | principal variation";
+	play->search.options.header    = " depth|score|       time   |  nodes (N)  |   N/s    | principal variation";
 	play->search.options.separator = "------+-----+--------------+-------------+----------+----------------------";
 	play->player = play->initial_player = BLACK;
 	play->time[0].left = options.time;
@@ -371,8 +371,8 @@ void play_go(Play *play, const bool update)
 				if (search->options.header) puts(search->options.header);
 				if (search->options.separator) puts(search->options.separator);
 				ui_output_lock(); // (whole lines, between the lines of the book analyses)
-				printf("book    %+02d                                          ", move.score);
-				line_print(&play->result.pv, options.width - 54, " ", stdout);
+				printf("book    %+03d%42c", move.score, ' ');
+				line_print(&play->result.pv, options.width - 54, ' ', stdout);
 				putchar('\n');
 				ui_output_unlock(false);
 				if (search->options.separator) puts(search->options.separator);
@@ -505,12 +505,12 @@ void play_hint(Play *play, int n)
 			if (play->type == UI_NBOARD) {
 				board_next(&play->board, m->x, &b);
 				book_get_game_stats(play->book, &b, &stat);
-				printf("book "); line_print(&pv, 10, NULL, stdout);
+				printf("book "); line_print(&pv, 10, 0, stdout);
 				printf(" %d %llu %d\n", m->score, stat.n_lines, play->book->options.level);
 			} else {
 				ui_output_lock(); // (whole lines, between the lines of the book analyses)
-				printf("book    %+02d                                          ", m->score);
-				line_print(&pv, options.width - 54, " ", stdout); putchar('\n');
+				printf("book    %+03d%42c", m->score, ' ');
+				line_print(&pv, options.width - 54, ' ', stdout); putchar('\n');
 				ui_output_unlock(false);
 			}
 		}
@@ -523,7 +523,7 @@ void play_hint(Play *play, int n)
 		search_run(search);
 		search->options.multipv_depth = MULTIPV_DEPTH;
 		if (play->type == UI_NBOARD) {
-			printf("search "); line_print(&search->result->pv, 10, NULL, stdout);
+			printf("search "); line_print(&search->result->pv, 10, 0, stdout);
 			printf(" %d 0 %d\n", search->result->score, search->result->depth);
 		} else {
 			if (options.verbosity == 0) search->observer(search->result);
@@ -968,14 +968,12 @@ void play_analyze(Play *play, int n)
 	int n_exact[2] = {0, 0}, n_eval[2] = {0, 0};
 	int n_error[2] = {0, 0}, n_rejection[2] = {0, 0};
 	int disc_error[2] = {0, 0}, disc_rejection[2] = {0, 0};
-	const char *clr = "                                                                              \r";
-
 
 	play_stop_pondering(play);
 
-	puts("\n              N     played        alternative");
-	puts("ply  level   alt. move  score     score   move");
-	puts("---+-------+-----+-----------+--+---------------");
+	puts("\n              N     played        alternative"
+	     "\nply  level   alt. move  score     score   move"
+	     "\n---+-------+-----+-----------+--+---------------");
 
 	search_cleanup(&play->search);
 	search_set_board(&play->search, &play->board, play->player);
@@ -992,7 +990,7 @@ void play_analyze(Play *play, int n)
 
 		n_empties = board_count_empties(&play->board);
 		n_alternatives = play_alternative(play, move, &alternative, &depth, &percent);
-		if (options.verbosity == 1) fputs(clr, stdout);
+		if (options.verbosity == 1) printf("%78c\r", ' ');
 		play_write_analysis(play, move, &alternative, n_alternatives, depth, percent, stdout);
 
 		score = move->score;
@@ -1009,7 +1007,7 @@ void play_analyze(Play *play, int n)
 				score = alternative.score;
 			}
 		}
-		if (play->search.stop == STOP_ON_DEMAND) break;
+		if (search_get_state(&play->search) == STOP_ON_DEMAND) break;
 	}
 	puts("\n      | rejections : discs | errors    : discs | error rate |");
 	{
@@ -1080,9 +1078,9 @@ void play_book_analyze(Play *play, int n)
 
 	play_stop_pondering(play);
 
-	puts("\n              N     played        alternative");
-	puts("ply  level   alt. move  score     score   move");
-	puts("---+-------+-----+-----------+--+---------------");
+	puts("\n              N     played        alternative"
+	     "\nply  level   alt. move  score     score   move"
+	     "\n---+-------+-----+-----------+--+---------------");
 
 	for (i = play->i_game - 1; i >= 0 && i >= play->i_game - n; --i) {
 		move = play->game + i;
@@ -1093,7 +1091,7 @@ void play_book_analyze(Play *play, int n)
 		n_alternatives = play_book_alternative(play, move, &alternative);
 		play_write_analysis(play, move, &alternative, n_alternatives, -1, 100, stdout);
 
-		if (play->search.stop == STOP_ON_DEMAND) break;
+		if (search_get_state(&play->search) == STOP_ON_DEMAND) break;
 	}
 
 	if (i < 0 || i < play->i_game - n) ++i;
@@ -1847,14 +1845,14 @@ static bool learn_progress_write(const char *path, const LearnRecord *r, const c
 		warn("cannot write %s: the progress of book learn is not kept\n", path);
 		return false;
 	}
-	fprintf(f, "# book learn %s: the first lines of this file of games are learned in the book that has these positions.\n", file);
-	fprintf(f, "# book learn with the same file, on this book, skips them. This file is removed when the whole file is learned.\n");
-	fprintf(f, "file=%s\n", file);
+	fprintf(f, "# book learn %s: the first lines of this file of games are learned in the book that has these positions.\n"
+	           "# book learn with the same file, on this book, skips them. This file is removed when the whole file is learned.\n"
+	           "file=%s\n", file, file);
 	fprintf(f, "lines=%lld\nhash=%016llx\ngames=%lld\nlearned=%lld\npositions=%llu\nlevel=%d\nempties=%d\nbook=%016llx\n",
 		p->lines, p->hash, p->games, p->learned, p->positions, p->level, p->empties, p->book);
 	if (r->has_next) {
-		fprintf(f, "# a save of the book began: if it ended, the book has these values.\n");
-		fprintf(f, "next_lines=%lld\nnext_hash=%016llx\nnext_games=%lld\nnext_learned=%lld\nnext_positions=%llu\nnext_book=%016llx\n",
+		fprintf(f, "# a save of the book began: if it ended, the book has these values.\n"
+		           "next_lines=%lld\nnext_hash=%016llx\nnext_games=%lld\nnext_learned=%lld\nnext_positions=%llu\nnext_book=%016llx\n",
 			q->lines, q->hash, q->games, q->learned, q->positions, q->book);
 		if (r->next_links >= 0) fprintf(f, "next_links=%lld\n", r->next_links);
 	}

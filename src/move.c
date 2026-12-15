@@ -664,23 +664,25 @@ void line_copy(Line *dest, const Line *src, const int from)
  *
  * @param line the move sequence.
  * @param width width of the line to print (in characters).
- * @param separator a string to print between moves.
+ * @param separator a character to print between moves.
  * @param f output stream.
  */
-void line_print(const Line *line, int width, const char *separator, FILE *f)
+void line_print(const Line *line, int width, const char separator, FILE *f)
 {
 	int i;
 	int player = line->color;
-	int w = 2 + (separator ? strlen(separator) : 0);
+	int w = 2 + (int)(separator != 0);
 	int len = abs(width);
 
-	for (i = 0; i < line->n_moves && len > w; ++i, len -= w) {
-		player = !player;
-		if (separator && i) fputs(separator, f);
-		move_print(line->move[i], player, f);
-	}
-	for (len = MIN(len, width); len > w; len -= w) {
-		fputc(' ', f); fputc(' ', f); if (separator) fputs(separator, f);
+	for (i = 0; len > w; ++i, len -= w) {
+		if (i < line->n_moves) {
+			player = !player;
+			if (separator && i) fputc(separator, f);
+			move_print(line->move[i], player, f);
+		} else if (width > 0) {
+			if (separator) fputc(separator, f);
+			fputc(' ', f); fputc(' ', f);
+		} else break;
 	}
 }
 

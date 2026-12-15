@@ -8187,10 +8187,10 @@ static void* plan_worker_run(void *v)
 			lock(&plan->lock);
 			w->run_tasks = 0;
 #ifdef BOOK_TEST_STORE
-			if (done && w->search->stop == STOP_ON_DEMAND) ++plan->n_continued;
+			if (done && search_get_state(w->search) == STOP_ON_DEMAND) ++plan->n_continued;
 #endif
 			unlock(&plan->lock);
-			if (!done || w->search->stop != STOP_ON_DEMAND) break; // the search ended by itself
+			if (!done || search_get_state(w->search) != STOP_ON_DEMAND) break; // the search ended by itself
 			// stopped to get more threads: search again, with what the hash tables kept
 			position_free(&p);
 			w->search->options.keep_date = true;

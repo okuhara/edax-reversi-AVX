@@ -714,7 +714,7 @@ void ui_loop_edax(UI *ui)
 
 				if (seek_position(&target, &play->board, &solution)) {
 					printf("Solution found:\n");
-					line_print(&solution, 200, " ", stdout);
+					line_print(&solution, 200, ' ', stdout);
 					putchar('\n');
 				}
 			

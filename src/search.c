@@ -1319,7 +1319,7 @@ void search_update_midgame(Search *search, const Move *move)
  */
 void search_restore_midgame(Search *search, int x, const Eval *eval0)
 {
-//	line_print(&debug_line, 100, " ", stdout); putchar('\n');
+//	line_print(&debug_line, 100, ' ', stdout); putchar('\n');
 //	line_pop(&debug_line);
 
 	// search_swap_parity(search, move->x);
@@ -1487,7 +1487,7 @@ void result_print(Result *result, FILE *f)
 		if (result->time > 0) fprintf(f, "%10.0f ", 1000.0 * result->n_nodes / result->time);
 		else fprintf(f, "           ");
 	} else fputs("                          ", f);
-	line_print(&result->pv, options.width - PRINTED_WIDTH, " ", f);
+	line_print(&result->pv, options.width - PRINTED_WIDTH, ' ', f);
 	fflush(f);
 
 	spin_unlock(&result->spin);

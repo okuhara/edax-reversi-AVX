@@ -237,7 +237,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 			fprintf(search_log.f, "; nodes = %lld N;", result->n_nodes);
 			if (result->time > 0) fprintf(search_log.f, " speed = %9.0f Nps", 1000.0 * result->n_nodes / result->time);
 			fprintf(search_log.f, "\n%2d>   pv = ", search->id);
-			line_print(&result->pv, (result->pv.n_moves + 1) * 3, " ", search_log.f);
+			line_print(&result->pv, (result->pv.n_moves + 1) * 3, ' ', search_log.f);
 			fprintf(search_log.f, "\n%2d>   pv-debug = ", search->id);
 			pv_debug(search, bestmove, search_log.f);
 		unlock(&search_log.lock);
