@@ -1049,7 +1049,8 @@ int get_stability(const unsigned long long P, const unsigned long long O, const 
 int get_corner_stability(const unsigned long long P)
 {
   #ifdef POPCOUNT
-	// stable = (((0x0100000000000001 & P) << 1) | ((0x8000000000000080 & P) >> 1) | ((0x0000000000000081 & P) << 8) | ((0x8100000000000000 & P) >> 8) | 0x8100000000000081) & P;
+	// unsigned long long stable = 0x8100000000000081 & P;
+	// stable |= ((((stable << 1) | (stable >> 1)) & 0x4200000000000042) | (stable << 8) | (stable >> 8)) & P;
 	unsigned int P2187 = (P >> 48) | (P << 16);	// ror 48
 	unsigned int stable = 0x00818100 & P2187;
 	stable |= ((((stable * 5) >> 1) & 0x00424200) | (stable << 8) | (stable >> 8)) & P2187;	// 1-8 alias does not matter since corner is stable anyway

@@ -1001,8 +1001,13 @@ int vectorcall get_corner_stability_sse(__m128i OP)
 {
 	__m128i PP = _mm_shufflelo_epi16(OP, 0xcc);	// P87:P21:P87:P21
 	const __m128i corner = _mm_set_epi16(0, 0, 0, 0, 0x8000, 0x0080, 0x0100, 0x0001);	// H8:H1:A8:A1
+  #if defined(__AVX512VL__) && defined(__AVX512BW__)
+	__mmask8 mask = _mm_test_epi16_mask(PP, corner);
+	PP = _mm_and_si128(PP, _mm_maskz_mov_epi16(mask, _mm_set_epi16(0, 0, 0, 0, 0xc080, 0x80c0, 0x0301, 0x0103)));
+  #else
 	__m128i mask = _mm_cmpeq_epi16(_mm_and_si128(PP, corner), corner);
 	PP = _mm_and_si128(_mm_and_si128(PP, _mm_set_epi16(0, 0, 0, 0, 0xc080, 0x80c0, 0x0301, 0x0103)), mask);
+  #endif
   #if defined(POPCOUNT) && defined(HAS_CPU_64)
 	return bit_count_si64(PP);
   #else
