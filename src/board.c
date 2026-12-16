@@ -1050,17 +1050,20 @@ int get_corner_stability(const unsigned long long P)
 {
   #ifdef POPCOUNT
 	// stable = (((0x0100000000000001 & P) << 1) | ((0x8000000000000080 & P) >> 1) | ((0x0000000000000081 & P) << 8) | ((0x8100000000000000 & P) >> 8) | 0x8100000000000081) & P;
-  	unsigned int P2187 = (P >> 48) | (P << 16);	// ror 48
+	unsigned int P2187 = (P >> 48) | (P << 16);	// ror 48
 	unsigned int stable = 0x00818100 & P2187;
 	stable |= ((((stable * 5) >> 1) & 0x00424200) | (stable << 8) | (stable >> 8)) & P2187;	// 1-8 alias does not matter since corner is stable anyway
 	return bit_count_32(stable);
 
   #else	// kindergarten
-	static const char n_stable_h2a2h1g1b1a1[64] = {
-		0, 1, 0, 2, 0, 1, 0, 2, 1, 2, 1, 3, 2, 3, 2, 4,
-		0, 2, 0, 3, 0, 2, 0, 3, 1, 3, 1, 4, 2, 4, 2, 5,
-		0, 1, 0, 2, 0, 1, 0, 2, 2, 3, 2, 4, 3, 4, 3, 5,
-		0, 2, 0, 3, 0, 2, 0, 3, 2, 4, 2, 5, 3, 5, 3, 6
+	// h8 g8  .  .  .  . b8 a8 h7  .  .  .  .  .  . a7 ................   h2  .  .  .  .  .  . a2 h1 g1  .  .  .  . b1 a1 ................
+	//  .  . b8 a8 h7  .  .  .  .  .  . a7  .  .  .  . ................    .  .  . a2 h1 g1  .  .  .  . b1 a1  .  .  .  . ................
+	//  .  .  .  .  . a7  .  .  .  .  .  .  .  .  .  . ................    . b1 a1  .  .  .  .  .  .  .  .  .  .  .  .  . ................
+	static const char n_stable_h2b1a1a2h1g1[64] = {
+		0, 0, 1, 2, 0, 0, 1, 2, 1, 1, 2, 3, 2, 2, 3, 4,
+		0, 0, 1, 2, 0, 0, 1, 2, 2, 2, 3, 4, 3, 3, 4, 5,
+		0, 0, 2, 3, 0, 0, 2, 3, 1, 1, 3, 4, 2, 2, 4, 5,
+		0, 0, 2, 3, 0, 0, 2, 3, 2, 2, 4, 5, 3, 3, 5, 6
 	};
 	static const char n_stable_h8g8b8a8h7a7[64] = {
 		0, 0, 0, 0, 1, 2, 1, 2, 0, 0, 0, 0, 2, 3, 2, 3,
@@ -1070,7 +1073,7 @@ int get_corner_stability(const unsigned long long P)
 	};
 
 	int cnt = n_stable_h8g8b8a8h7a7[(((unsigned int) (P >> 32) & 0xc3810000) * 0x00000411) >> 26]
-		+ n_stable_h2a2h1g1b1a1[(((unsigned int) P & 0x000081c3) * 0x04410000) >> 26];
+		+ n_stable_h2b1a1a2h1g1[(((unsigned int) P & 0x000081c3) * 0x20110000) >> 26];
 	// assert(cnt == bit_count((((0x0100000000000001 & P) << 1) | ((0x8000000000000080 & P) >> 1) | ((0x0000000000000081 & P) << 8) | ((0x8100000000000000 & P) >> 8) | 0x8100000000000081) & P));
 	return cnt;
 
