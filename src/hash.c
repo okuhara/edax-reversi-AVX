@@ -86,6 +86,11 @@ void hash_init(HashTable *hash_table, const unsigned long long size)
 	}
 
 	for (i = 0; i < hash_table->n_lock; ++i) spin_init(hash_table->lock + i);
+	info("[ init hashtable with %u spinlock]\n", hash_table->n_lock);
+
+	HASH_STATS(hash_table->n_try   = 0;)
+	HASH_STATS(hash_table->n_found = 0;)
+	HASH_STATS(hash_table->n_store = 0;)
 }
 
 /**
@@ -496,6 +501,7 @@ void hash_store(HashTable *hash_table, const Board *board, const unsigned long l
 	hash = hash_find_locked(hash_table, hash_table->hash + (hash_code & hash_table->hash_mask), board, &worst);
 	if (hash) hash_update(hash, storedata);
 	else  hash_new(worst, board, storedata);
+	HASH_STATS(hash_table->n_store++;)
 	spin_unlock(lock);
 }
 
@@ -547,6 +553,7 @@ bool hash_get(HashTable *hash_table, const Board *board, const unsigned long lon
 
 	HASH_STATS(++statistics.n_hash_search;)
 	HASH_COLLISIONS(++statistics.n_hash_n;)
+	HASH_STATS(hash_table->n_try++;)
 	hash = hash_table->hash + (hash_code & hash_table->hash_mask);
 	for (i = 0; i < HASH_N_WAY; ++i) {
 		HASH_COLLISIONS(if (board_get_hash_code(&hash->board) == hash_code) {)
@@ -566,6 +573,7 @@ bool hash_get(HashTable *hash_table, const Board *board, const unsigned long lon
 			if (board_equal(&hash->board, board)) {
 				*data = hash->data;
 				HASH_STATS(++statistics.n_hash_found;)
+				HASH_STATS(hash_table->n_found++;)
 				hash->data.draft.c.date = hash_table->date;
 				ok = true;
 			}
@@ -688,9 +696,11 @@ void hash_print(const HashData *data, FILE *f)
 #ifdef hasSSE2
 bool vectorcall hash_get_or_reset_local(Hash *hash, __m128i board)
 {
-	if (_mm_movemask_epi8(_mm_cmpeq_epi8(board, _mm_loadu_si128((__m128i *) &hash->board))) == 0xFFFF)
+	HASH_STATS(++statistics.n_local_hash_try;)
+	if (_mm_movemask_epi8(_mm_cmpeq_epi8(board, _mm_loadu_si128((__m128i *) &hash->board))) == 0xFFFF) {
+		HASH_STATS(++statistics.n_local_hash_found;)
 		return true;
-
+	}
 	_mm_storeu_si128((__m128i *) &hash->board, board);
 	hash->data.rec = HASH_RECORD_INIT;
 	return false;
@@ -698,9 +708,11 @@ bool vectorcall hash_get_or_reset_local(Hash *hash, __m128i board)
 #else
 bool hash_get_or_reset_local(Hash *hash, Board *board)
 {
-	if (board_equal(board, &hash->board))
+	HASH_STATS(++statistics.n_local_hash_try;)
+	if (board_equal(board, &hash->board)) {
+		HASH_STATS(++statistics.n_local_hash_found;)
 		return true;
-
+	}
 	hash->board = *board;
 	hash->data.rec = HASH_RECORD_INIT;
 	return false;

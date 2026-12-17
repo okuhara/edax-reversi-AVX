@@ -94,7 +94,7 @@ void statistics_print(FILE *f)
 	}
 
 	if (statistics.n_hash_found) {
-		fprintf(f, "HashTable:\n"
+		fprintf(f, "HashTable (all global):\n"
 		           "Probe: %llu   found: %llu (%6.2f%%)\n", statistics.n_hash_search, statistics.n_hash_found, 100.0 * statistics.n_hash_found / statistics.n_hash_search);
 		fprintf(f, "New: %llu   Update: %llu   Ugrade: %llu   Remove: %llu\n",
 			statistics.n_hash_new, statistics.n_hash_update, statistics.n_hash_upgrade, statistics.n_hash_remove);

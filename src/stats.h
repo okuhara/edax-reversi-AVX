@@ -72,6 +72,8 @@ typedef struct Statistics {
 	unsigned long long n_hash_remove;
 	unsigned long long n_hash_search;
 	unsigned long long n_hash_found;
+	unsigned long long n_local_hash_try;
+	unsigned long long n_local_hash_found;
 	unsigned long long n_hash_collision;
 	unsigned long long n_hash_n;
 

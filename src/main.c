@@ -175,6 +175,10 @@ int main(int argc, char **argv)
 		if (problem_file) solve_failed = !obf_test(&search, problem_file, NULL);
 		if (!solve_failed && wthor_file) wthor_test(wthor_file, &search);
 		if (!solve_failed && n_bench) obf_speed(&search, n_bench);
+		HASH_STATS(printf("pv_table     : %12llu probes %12llu found probes %12llu stores\n", search.pv_table.n_try, search.pv_table.n_found, search.pv_table.n_store);)
+		HASH_STATS(printf("hash_table   : %12llu probes %12llu found probes %12llu stores\n", search.hash_table.n_try, search.hash_table.n_found, search.hash_table.n_store);)
+		HASH_STATS(printf("shallow_table: %12llu probes %12llu found probes %12llu stores\n", search.shallow_table.n_try, search.shallow_table.n_found, search.shallow_table.n_store);)
+		HASH_STATS(printf("local hash   : %12llu probes %12llu found probes\n", statistics.n_local_hash_try, statistics.n_local_hash_found);)
 		search_free(&search);
 
 	} else if (base_in && base_out){
