@@ -529,6 +529,33 @@ typedef struct Log {
 	#define cpu_pause() ((void) 0)
 #endif
 
+/*
+ * @brief return a CPU clock tick.
+ *
+ * @return a CPU clock tick.
+ */
+static inline unsigned long long cpu_click(void)
+{
+#if defined(USE_GAS_X64)
+	unsigned int a, d;
+	__asm__ volatile (
+		"rdtsc" : "=a" (a), "=d" (d));
+	return a | (((unsigned long long)d) << 32);
+#elif defined(USE_GAS_X86)
+	unsigned long long a;
+	__asm__ volatile (
+		"rdtsc" : "=A" (a));
+	return a;
+#elif defined(_WIN32) && (defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64))
+	return __rdtsc();
+#elif defined(_M_ARM64) || defined(_M_ARM64EC)
+	#include <intrin.h>
+	return _ReadStatusReg(ARM64_CNTVCT_EL0);
+#else
+	return cpu_clock();
+#endif
+}
+
 /** ATOMIC */
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_ATOMICS__)
 	#define C11_ATOMICS

@@ -16,32 +16,6 @@
 #include <math.h>
 
 /*
- * @brief return a CPU clock tick.
- *
- * @return a CPU clock tick.
- */
-static unsigned long long click(void)
-{
-#if defined(USE_GAS_X64)
-
-	unsigned int a, d;
-	__asm__ volatile (
-		"rdtsc" : "=a" (a), "=d" (d));
-	return a | (((unsigned long long)d) << 32);
-
-#elif defined(USE_GAS_X86)
-	unsigned long long a;
-	__asm__ volatile (
-		"rdtsc" : "=A" (a));
-	return a;
-#elif defined(_WIN32) && (defined(__i386__) || defined(__x86_64__) || defined(_M_IX86) || defined(_M_X64))
-	return __rdtsc();
-#else
-	return cpu_clock();
-#endif
-}
-
-/*
  * @brief Move generator performance test.
  */
 static int bench_move_generator(void)
@@ -63,7 +37,7 @@ static int bench_move_generator(void)
 	t_min = 1e30;
 
 	for (x = A1; x < PASS; ++x) {
-		c = -click();
+		c = -cpu_click();
 		for (i = 0; i < N_REPEAT; ++i) {
 			x1 = x ^ (c & 0x3f);	// randomize x
 			xb = x_to_bit(x1);
@@ -71,7 +45,7 @@ static int bench_move_generator(void)
 			board.opponent = board0.opponent & ~xb;
 			v += board_get_move_flip(&board, x1, &move);
 		}
-		c += click();
+		c += cpu_click();
 
 		t = ((double) c) / N_REPEAT;
 		t_mean += t;
@@ -110,16 +84,16 @@ static int bench_count_last_flip(void)
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
-	c = click();
+	c = cpu_click();
 
 	for (x = A1; x < PASS; ++x) {
 
-		c = -click();
+		c = -cpu_click();
 		for (i = 0; i < N_REPEAT; ++i) {
 			x1 = x ^ (c & 0x3f);	// randomize x
 			v += last_flip(x, board.player & ~x_to_bit(x1));
 		}
-		c += click();
+		c += cpu_click();
 
 		t = ((double) c) / N_REPEAT;
 		t_mean += t;
@@ -160,12 +134,12 @@ static int bench_solve_1(void)
 	t_min = 1e30;
 
 	for (x = A1; x < PASS; ++x) {
-		c = -click();
+		c = -cpu_click();
 		for (i = 0; i < N_REPEAT; ++i) {
 			x1 = x ^ (c & 0x3f);	// randomize x
 			v += solve_1(board.player & ~x_to_bit(x1), SCORE_MAX - 1, x1);
 		}
-		c += click();
+		c += cpu_click();
 
 		t = ((double) c) / N_REPEAT;
 		t_mean += t;
@@ -207,14 +181,14 @@ static int bench_mobility(void)
 
 	for (x = A1; x < PASS; ++x) {
 		v = 0;
-		c = -click();
+		c = -cpu_click();
 		for (i = 0; i < N_REPEAT; ++i) {
 			x1 = x ^ (c & 0x3f);	// randomize x
 			xb = x_to_bit(x1);
 			v += get_mobility(board.player & ~xb, board.opponent & ~xb);
 			v -= get_mobility(board.opponent & ~xb, board.player & ~xb);
 		}
-		c += click();
+		c += cpu_click();
 
 		t = ((double) c) / N_REPEAT / 2;
 		t_mean += t;
@@ -250,21 +224,21 @@ static int bench_stability(void)
 	double t, t_mean, t_var, t_min, t_max;
 
 	board_init(&board);
-	v = click();
+	v = cpu_click();
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
 
 	for (x = A1; x < PASS; ++x) {
 		board_set(&board, b);
-		c = -click();
+		c = -cpu_click();
 		for (i = 0; i < N_REPEAT; ++i) {
 			x1 = x ^ (v & 0x3f);	// randomize x
 			xb = x_to_bit(x1);
 			get_full_lines(&full, (board.player | board.opponent) & ~xb);
 			v += get_stability(board.player & ~xb, board.opponent & ~xb, &full);
 		}
-		c += click();
+		c += cpu_click();
 
 		t = ((double) c) / N_REPEAT;
 		t_mean += t;
@@ -299,7 +273,7 @@ static int bench_accumlate_eval(void)
 	double t, t_mean, t_var, t_min, t_max;
 
 	board_set(&board0, b);
-	v = click();
+	v = cpu_click();
 	t_mean = t_var = 0.0;
 	t_max = 0;
 	t_min = 1e30;
@@ -313,14 +287,14 @@ static int bench_accumlate_eval(void)
 	}
 
 	for (x = 0; x < 61; ++x) {
-		c = -click();
+		c = -cpu_click();
 		v = c & 0xffff;
 		for (i = 0; i < N_REPEAT; ++i) {
 			eval0[v & 0x3f].feature.us[((v & 0xff) * 46) >> 8] = 0;
 			for (j = 0; j < 64; ++j)
 				v ^= accumlate_eval(x, eval0 + j);
 		}
-		c += click();
+		c += cpu_click();
 
 		t = ((double) c) / (64 * N_REPEAT);
 		t_mean += t;

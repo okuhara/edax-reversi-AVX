@@ -75,22 +75,26 @@ void statistics_print(FILE *f)
 	}
 
 	if (statistics.n_PVS_root) {
-		fprintf(f, "Search:\n"
-		           "PVS_root          = %12llu\n", statistics.n_PVS_root);
-		fprintf(f, "PVS+NWS_midgame   = %12llu + %12llu\n", statistics.n_PVS_midgame, statistics.n_NWS_midgame);
-		fprintf(f, "PVS_shallow       = %12llu\n", statistics.n_PVS_shallow);
-		fprintf(f, "search_eval_2     = %12llu\n", statistics.n_search_eval_2);
-		fprintf(f, "search_eval_1     = %12llu\n", statistics.n_search_eval_1);
-		fprintf(f, "search_eval_0     = %12llu\n\n", statistics.n_search_eval_0);
-		fprintf(f, "NWS_endgame       = %12llu\n", statistics.n_NWS_endgame);
-		fprintf(f, "NWS_end_local     = %12llu\n", statistics.n_NWS_end_local);
-		fprintf(f, "NWS_shallow_end   = %12llu\n", statistics.n_NWS_shallow);
-		fprintf(f, "NWS_solve_4       = %12llu\n", statistics.n_search_solve_4);
-		fprintf(f, "NWS_solve_3       = %12llu\n", statistics.n_search_solve_3);
-		fprintf(f, "NWS_solve_2       = %12llu\n", statistics.n_board_solve_2);
-		fprintf(f, "NWS_solve_1       = %12llu\n", statistics.n_solve_1);
-		fprintf(f, "search_solve_0    = %12llu\n", statistics.n_search_solve_0);
-		fprintf(f, "search_solve      = %12llu\n\n\n", statistics.n_search_solve);
+		fprintf(f,   "Search:\n"
+		             "PVS_root          = %12llu\n", statistics.n_PVS_root);
+		fprintf(f,   "PVS+NWS_midgame   = %12llu + %12llu\n", statistics.n_PVS_midgame, statistics.n_NWS_midgame);
+		fprintf(f,   "PVS_shallow       = %12llu\n", statistics.n_PVS_shallow);
+		fprintf(f,   "search_eval_2     = %12llu", statistics.n_search_eval_2);
+		if (options.n_task == 1 && statistics.time_search_eval_2)
+			fprintf(f, "  (%llu clk avg)", statistics.time_search_eval_2 / statistics.n_search_eval_2);
+		fprintf(f, "\nsearch_eval_1     = %12llu\n", statistics.n_search_eval_1);
+		fprintf(f,   "search_eval_0     = %12llu\n\n", statistics.n_search_eval_0);
+		fprintf(f,   "NWS_endgame       = %12llu\n", statistics.n_NWS_endgame);
+		fprintf(f,   "NWS_end_local     = %12llu\n", statistics.n_NWS_end_local);
+		fprintf(f,   "NWS_shallow_end   = %12llu\n", statistics.n_NWS_shallow);
+		fprintf(f,   "NWS_solve_4       = %12llu", statistics.n_search_solve_4);
+		if (options.n_task == 1 && statistics.time_search_solve_4)
+			fprintf(f, "  (%llu clk avg)", statistics.time_search_solve_4 / statistics.n_search_solve_4);
+		fprintf(f, "\nNWS_solve_3       = %12llu\n", statistics.n_search_solve_3);
+		fprintf(f,   "NWS_solve_2       = %12llu\n", statistics.n_board_solve_2);
+		fprintf(f,   "NWS_solve_1       = %12llu\n", statistics.n_solve_1);
+		fprintf(f,   "search_solve_0    = %12llu\n", statistics.n_search_solve_0);
+		fprintf(f,   "search_solve      = %12llu\n\n\n", statistics.n_search_solve);
 	}
 
 	if (statistics.n_hash_found) {

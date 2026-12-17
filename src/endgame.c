@@ -490,11 +490,16 @@ static int NWS_shallow_endgame(Search *search, const int alpha, bool pass1)
 					const int ofssolid4 = 0;
   #endif
 					Hash *hash_entry4 = search->thread_hash4 + (board_get_hash_code(&hashboard4.bb) & ((1u << THREAD_LOCAL_HASH4_SIZE) - 1));
-					if (!(vhash_get_or_reset_local(hash_entry4, hashboard4) && search_TC_NWS_local(&hash_entry4->data, alpha, ofssolid4, &score)))
+					if (!(vhash_get_or_reset_local(hash_entry4, hashboard4) && search_TC_NWS_local(&hash_entry4->data, alpha, ofssolid4, &score))) {
+						SEARCH_STATS(statistics.time_search_solve_4 -= cpu_click();)
 						score = search_solve_4(search, alpha);
+						SEARCH_STATS(statistics.time_search_solve_4 += cpu_click();)
+					}
 					hash_update_shallow(hash_entry4, alpha - ofssolid4, score - ofssolid4);
 #else
+					SEARCH_STATS(statistics.time_search_solve_4 -= cpu_click();)
 					score = search_solve_4(search, alpha);
+					SEARCH_STATS(statistics.time_search_solve_4 += cpu_click();)
 #endif
 				}
 				search->empties[prev].next = x;	// restore

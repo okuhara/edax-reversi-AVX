@@ -138,6 +138,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 	vBoard board0;
 
 	SEARCH_STATS(++statistics.n_search_eval_2);
+	SEARCH_STATS(statistics.time_search_eval_2 -= cpu_click();)
 	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
 
 	assert(-SCORE_MAX <= alpha);
@@ -185,6 +186,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
 
+	SEARCH_STATS(statistics.time_search_eval_2 += cpu_click();)
 	return bestscore;
 }
 
