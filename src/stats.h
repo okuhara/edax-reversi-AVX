@@ -59,6 +59,13 @@
 	#define SEARCH_UPDATE_ALL_NODES(x)
 #endif
 
+typedef struct HashStats {
+	unsigned long long n_try;   /*!< number of probe attempt */
+	unsigned long long n_found; /*!< number of succesful probes */
+	unsigned long long n_store; /*!< number of stores */
+	int hashsize;
+} HashStats;
+
 /** \struct Statistics */
 typedef struct Statistics {
 	unsigned long long n_nodes;
@@ -72,10 +79,9 @@ typedef struct Statistics {
 	unsigned long long n_hash_remove;
 	unsigned long long n_hash_search;
 	unsigned long long n_hash_found;
-	unsigned long long n_local_hash_try;
-	unsigned long long n_local_hash_found;
 	unsigned long long n_hash_collision;
 	unsigned long long n_hash_n;
+	HashStats hs[4];
 
 	unsigned long long n_PVS_root;
 	unsigned long long n_PVS_midgame;

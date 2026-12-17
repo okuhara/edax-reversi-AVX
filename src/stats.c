@@ -94,7 +94,13 @@ void statistics_print(FILE *f)
 	}
 
 	if (statistics.n_hash_found) {
-		fprintf(f, "HashTable (all global):\n"
+		const char *table_name[4] = { "hash_table", "pv_table", "shallow_table", "thread local" };
+		for (i = 0; i < 4; ++i) {
+			printf("\n%-13s %10d entries %12llu probes %12llu found (%6.2f%%)", table_name[i], statistics.hs[i].hashsize,
+				statistics.hs[i].n_try, statistics.hs[i].n_found, 100.0 * statistics.hs[i].n_found / statistics.hs[i].n_try);
+			if (statistics.hs[i].n_store) printf(" %12llu stores", statistics.hs[i].n_store);
+		}
+		fprintf(f, "\n\nHashTable (all global):\n"
 		           "Probe: %llu   found: %llu (%6.2f%%)\n", statistics.n_hash_search, statistics.n_hash_found, 100.0 * statistics.n_hash_found / statistics.n_hash_search);
 		fprintf(f, "New: %llu   Update: %llu   Ugrade: %llu   Remove: %llu\n",
 			statistics.n_hash_new, statistics.n_hash_update, statistics.n_hash_upgrade, statistics.n_hash_remove);

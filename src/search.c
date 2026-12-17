@@ -453,8 +453,11 @@ void search_set_hash_size(Search *search, const int bits)
 		const int hash_size = 1u << bits;
 		const int pv_shallow_size = hash_size > 16 ? hash_size >> 4 : 1;
 
+		HASH_STATS(search->hash_table.hs = statistics.hs;)
 		hash_init(&search->hash_table, hash_size);
+		HASH_STATS(search->pv_table.hs = statistics.hs + 1;)
 		hash_init(&search->pv_table, pv_shallow_size);
+		HASH_STATS(search->shallow_table.hs = statistics.hs + 2;)
 		hash_init(&search->shallow_table, pv_shallow_size);
 		search->options.hash_size = bits;
 	}
@@ -471,6 +474,7 @@ void search_alloc_thread_hash(Search *search)
 #if ENDGAME_HASH4
 	totalsize += (1u << THREAD_LOCAL_HASH4_SIZE);
 #endif
+	HASH_STATS(statistics.hs[3].hashsize = totalsize;)
 	search->thread_hash = base = mm_malloc(totalsize * sizeof (Hash));
 	if (base == NULL) {
 		fatal_error("Cannot allocate a thread hash\n");

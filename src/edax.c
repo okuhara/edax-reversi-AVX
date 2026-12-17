@@ -1331,10 +1331,4 @@ void ui_loop_edax(UI *ui)
 	}
 
 	info("[Edax termination]\n");
-
-	/* dispay hash statistics */
-	HASH_STATS(printf("pv_table     : %12llu probes %12llu found probes %12llu stores\n", play->search.pv_table.n_try, play->search.pv_table.n_found, play->search.pv_table.n_store);)
-	HASH_STATS(printf("hash_table   : %12llu probes %12llu found probes %12llu stores\n", play->search.hash_table.n_try, play->search.hash_table.n_found, play->search.hash_table.n_store);)
-	HASH_STATS(printf("shallow_table: %12llu probes %12llu found probes %12llu stores\n", play->search.shallow_table.n_try, play->search.shallow_table.n_found, play->search.shallow_table.n_store);)
-	HASH_STATS(printf("local hash   : %12llu probes %12llu found probes\n", statistics.n_local_hash_try, statistics.n_local_hash_found);)
 }
