@@ -33,7 +33,7 @@
 #include <assert.h>
 
 /** HashData init value */
-const HashData HASH_DATA_INIT = {{{ 0, 0, 0, 0 }}, { -SCORE_INF, SCORE_INF, { NOMOVE, NOMOVE }}};
+const HashData HASH_DATA_INIT = {{{ 0, 0, 0, 0 }}, {{ -SCORE_INF, SCORE_INF }, { NOMOVE, NOMOVE }}};
 static const HashRecord HASH_RECORD_INIT = {{ SCORE_MIN, SCORE_MAX }, { NOMOVE, NOMOVE }};
 
 /**

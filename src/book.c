@@ -3874,24 +3874,18 @@ void book_export(Book *book, const char *file)
 
 	info("[Exporting book to %s...", file);
 	foreach_position(p, a, book) {
-		if (!position_export(p, f)) {
-			error("cannot export book to %s", file);
-			fclose(f);
-			return;
-		}
+		if (!position_export(p, f))
+			goto book_export_end;
 	}
 	// the depth of the book, that the positions do not tell (read by book_import(); at the end of the file: a
 	// program that stops reading at the first line that is not a position has read them all)
-	if (fprintf(f, "%% depth %d\n", 61 - book->options.n_empties) < 0) {
-		error("cannot export book to %s", file);
-		fclose(f);
-		return;
-	}
-	ok = true;
+	if (fprintf(f, "%% depth %d\n", 61 - book->options.n_empties) < 0)
+		goto book_export_end;
 
+	ok = true;
 book_export_end:
 	if (book_text_commit(f, tmp, file, ok)) info("done]\n");
-	else if (ok) error("cannot export book to %s", file); // (written, but not closed or not renamed)
+	else error("cannot export book to %s", file); // (written, but not closed or not renamed)
 }
 
 /**
