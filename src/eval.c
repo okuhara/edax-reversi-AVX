@@ -991,11 +991,11 @@ int accumlate_eval(int ply, Eval *eval)
 		W_S101, W_S101, W_S101, W_S101, W_S100, W_S100, W_S100, W_S100, W_C10, W_C10, W_C10, W_C10, W_C9, W_C9, W_C9, W_C9));
 	__m512i F1 = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[1]), _mm512_set_epi32(
 		W_S7, W_S7, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8, W_S8));
-	__m512i F2 = _mm512_add_epi32(_mm512_cvtepu16_epi32(eval->feature.v16[2]), _mm512_set1_epi32(W_S7));
+	__m512i F2 = _mm512_cvtepu16_epi32(eval->feature.v16[2]);
     #ifdef EVAL_WEIGHT_UNPACK
 	__m512i SS = _mm512_i32gather_epi32(F0, (const int *) w, 8);
 	SS = _mm512_add_epi32(SS, _mm512_i32gather_epi32(F1, (const int *) w, 8));
-	SS = _mm512_add_epi32(SS, _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, F2, (const int *) w, 8));
+	SS = _mm512_add_epi32(SS, _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, F2, (const int *) w->S7654, 8));
 	sum = *(w->S0);
 
     #else
@@ -1005,7 +1005,7 @@ int accumlate_eval(int ply, Eval *eval)
 	DD = _mm512_i32gather_epi32(F1, (const int *) w, 4);
 	SS = _mm512_add_epi32(SS, _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16));
 
-	DD = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, F2, (const int *) w, 4);
+	DD = _mm512_mask_i32gather_epi32(_mm512_setzero_si512(), 0x3fff, F2, (const int *) w->S7654, 4);
 	SS = _mm512_add_epi32(SS, _mm512_srai_epi32(_mm512_sll_epi32(DD, SW), 16));
 
 	sum = w->S0[b0];
