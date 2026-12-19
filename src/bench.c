@@ -11,6 +11,7 @@
 #include "move.h"
 #include "options.h"
 #include "search.h"
+#include "eval.h"
 #include "util.h"
 
 #include <math.h>
@@ -261,7 +262,7 @@ static int bench_stability(void)
 /*
  * @brief Eval accumulate performance test.
  */
-static int bench_accumlate_eval(void)
+static int bench_accumulate_eval(void)
 {
 	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
 	Board board, board0;
@@ -292,7 +293,7 @@ static int bench_accumlate_eval(void)
 		for (i = 0; i < N_REPEAT; ++i) {
 			eval0[v & 0x3f].feature.us[((v & 0xff) * 46) >> 8] = 0;
 			for (j = 0; j < 64; ++j)
-				v ^= accumlate_eval(x, eval0 + j);
+				v ^= accumulate_eval(x, eval0 + j);
 		}
 		c += cpu_click();
 
@@ -307,7 +308,7 @@ static int bench_accumlate_eval(void)
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
 
-	printf("accumlate eval:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
+	printf("accumulate eval:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
 	return v;
 }
 
@@ -323,7 +324,7 @@ void bench(void)
 	v += bench_solve_1();
 	v += bench_mobility();
 	v += bench_stability();
-	v += bench_accumlate_eval();
+	v += bench_accumulate_eval();
 	printf("(meaningless result = %d)\n", v);
 }
 

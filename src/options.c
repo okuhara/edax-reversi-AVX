@@ -102,6 +102,9 @@ Options options = {
 	true, // book reduce: the count of book reducecount used
 	1, // book reducecount: a table of the buckets (twice as fast as the binary search with a book of 700 million positions)
 	0, // book reducecount: walk by accumulated loss
+
+	0, // use gather
+
 	// search-b (2026-11-22): all off, the search of v4.5.5-nikque.32
 	// v4.5.5-nikque.33: the time of Edax a move, stretched after a fail low (time_ext), and the sort with the evaluation from
 	// the depth 7: fixed, with no option (as in Heath; they change the time and the order of the moves only)
@@ -199,6 +202,13 @@ void options_usage(void)
 		"  -book-reduce-reuse <on/off>   book reduce: use the positions that book reducecount found just before (default on).\n"
 		"  -book-reduce-index <binary/table> book reducecount: find a position from its number by binary search or a table (default).\n"
 		"  -book-reduce-walk <loss/group> book reducecount with threads: walk by loss (default) or in the order of the groups.\n"
+  #ifdef __AVX2__
+		"  -use-gather                   use gather inst to accumulate eval: 0 = off, 1 = AVX gather"
+    #ifdef __AVX512VL__
+			", 2 = AVX512 gather"
+    #endif
+			"\n"
+  #endif
 		"  -search-log-file <file>       file to store search detailed output/s.\n"
 		"  -ui-log-file <file>           file to store input/output to the (U)ser (I)nterface.\n");
 
@@ -528,6 +538,8 @@ int options_read(const char *option, const char *value, bool reading_defaults)
 		else if (strcmp(option, "book-reduce-reuse") == 0) option_boolean(option, value, &options.book_reduce_reuse);
 		else if (strcmp(option, "book-reduce-index") == 0) option_choice(option, value, "binary", "table", &options.book_reduce_index);
 		else if (strcmp(option, "book-reduce-walk") == 0) option_choice(option, value, "loss", "group", &options.book_reduce_walk);
+
+		else if (strcmp(option, "use-gather") == 0) options.use_gather = option_int(option, value, options.use_gather);
 
 		else read = 0;
 	}

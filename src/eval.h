@@ -80,19 +80,36 @@ void eval_close(void);
 void eval_set(Eval*, const struct Board*);
 void eval_restore(Eval*, const struct Move*);
 void eval_pass(Eval*);
-int accumlate_eval(int, Eval*);
+
+int accumulate_eval_cpu(int, Eval*);
+#ifdef __AVX2__
+	int accumulate_eval_gather(int, Eval*);
+  #ifdef __AVX512VL__
+	int accumulate_eval_gather512(int, Eval*);
+	#define accumulate_eval(ply,eval)	((options.use_gather > 1) ? accumulate_eval_gather512((ply), (eval)) :\
+		((options.use_gather == 1) ? accumulate_eval_gather((ply), (eval)) : accumulate_eval_cpu((ply), (eval))))
+  #else
+	#define accumulate_eval(ply,eval)	((options.use_gather == 1) ? accumulate_eval_gather((ply), (eval)) : accumulate_eval_cpu((ply), (eval)))
+  #endif
+#else
+	#define accumulate_eval(ply,eval)	(accumulate_eval_cpu((ply), (eval))
+#endif
+
 double eval_sigma(const int, const int, const int);
 double probcut_sigma(const int, const int, const int);
 
 #if defined(hasSSE2) || defined(__ARM_NEON) || defined(USE_MSVC_X86) || defined(ANDROID)
-void eval_update_sse(int, unsigned long long, Eval *, const Eval *);
+	void eval_update_sse(int, unsigned long long, Eval *, const Eval *);
 #endif
 #if defined(hasSSE2) || defined(__ARM_NEON)
-#define	eval_update(x, f, eval)	eval_update_sse(x, f, eval, eval)
-#define	eval_update_leaf(x, f, eval_out, eval_in)	eval_update_sse(x, f, eval_out, eval_in)
+	#define	eval_update(x, f, eval)	eval_update_sse(x, f, eval, eval)
+	#define	eval_update_leaf(x, f, eval_out, eval_in)	eval_update_sse(x, f, eval_out, eval_in)
 #else
-void eval_update(int, unsigned long long, Eval*);
-void eval_update_leaf(int, unsigned long long, Eval*, const Eval*);
+	void eval_update(int, unsigned long long, Eval*);
+	void eval_update_leaf(int, unsigned long long, Eval*, const Eval*);
+#endif
+#ifdef __AVX512VL__
+	void eval_update_avx512(int, unsigned long long, Eval *, const Eval *);
 #endif
 
 #endif
