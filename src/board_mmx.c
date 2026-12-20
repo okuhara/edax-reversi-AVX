@@ -106,6 +106,7 @@ unsigned long long get_moves_mmx(const unsigned long long P_, const unsigned lon
 {
 	unsigned int movesL, movesH, mO1, flip1, pre1;
 	__m64	P, O, M, mO, flip, pre;
+	union { __m64 v; unsigned int i[2]; } moves;
 
 	P = _m_punpckldq(_m_from_int(P_), _m_from_int(P_ >> 32));
 	O = _m_punpckldq(_m_from_int(O_), _m_from_int(O_ >> 32));	mO1 = (unsigned int) O_ & 0x7e7e7e7e;
@@ -153,9 +154,10 @@ unsigned long long get_moves_mmx(const unsigned long long P_, const unsigned lon
 	flip = _m_por(flip, _m_pand(pre, _m_psrlqi(flip, 18)));
 	M = _m_por(M, _m_psrlqi(flip, 9));
 
-	movesL |= _m_to_int(M);
-	movesH |= _m_to_int(_m_punpckhdq(M, M));
+	moves.v = M;
 	_mm_empty();
+	movesL |= moves.i[0];	// (read from memory as integers: MSVC moves the MMX instructions of _m_to_int(M) after _mm_empty())
+	movesH |= moves.i[1];
 	return (((unsigned long long) movesH << 32) | movesL) & ~(P_|O_);	// mask with empties
 }
 
@@ -343,7 +345,6 @@ void get_full_lines(V4DI *full, const unsigned long long disc_)
 	full->ull[1] = full_v | ((unsigned long long) full_v << 32);
 }
 
-// returns all full in full[4] in addition to stability count
 int get_stability(const unsigned long long P, const unsigned long long O, const V4DI *full)
 {
 	__m64	P_central, stable, stable_h, stable_v, stable_d7, stable_d9, old_stable, m;
