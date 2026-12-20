@@ -15,6 +15,7 @@
 #include "const.h"
 #include "settings.h"
 #include "bit.h"
+#include "move.h"
 
 #include <stdio.h>
 #include <stdbool.h>
@@ -238,6 +239,9 @@ extern unsigned char edge_stability[256 * 256];
 	extern unsigned long long (*flip[BOARD_SIZE + 2])(const unsigned long long, const unsigned long long);
 	#define	Flip(x,P,O)	flip[x]((P), (O))
 	#define	board_flip(board,x)	Flip((x), (board)->player, (board)->opponent)
+#endif
+#if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+	__m512i vectorcall board_get_2_moves_flip(const __m128i, int, int);
 #endif
 
 #ifndef vboard_flip

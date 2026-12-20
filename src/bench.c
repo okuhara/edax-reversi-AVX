@@ -262,9 +262,10 @@ static int bench_stability(void)
 /*
  * @brief Eval accumulate performance test.
  */
-static int bench_accumulate_eval(void)
+static int bench_accumulate_eval(int use_gather)
 {
 	const char *b = "OOOOOOOOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOXXXXXXOOOOOOOOO O";
+	const char *variants[3] = { "CPU", "Gather", "Gather512" };
 	Board board, board0;
 	Eval eval0[64];
 	int i, j, x, x1;
@@ -292,8 +293,20 @@ static int bench_accumulate_eval(void)
 		v = c & 0xffff;
 		for (i = 0; i < N_REPEAT; ++i) {
 			eval0[v & 0x3f].feature.us[((v & 0xff) * 46) >> 8] = 0;
-			for (j = 0; j < 64; ++j)
-				v ^= accumulate_eval(x, eval0 + j);
+  #ifdef __AVX2__
+			if (use_gather >= 1) {
+    #ifdef __AVX512VL__
+				if (use_gather > 1)
+					for (j = 0; j < 64; ++j)
+						v ^= accumulate_eval_gather512(x, eval0 + j);
+				else
+    #endif
+					for (j = 0; j < 64; ++j)
+						v ^= accumulate_eval_gather(x, eval0 + j);
+			} else
+  #endif
+				for (j = 0; j < 64; ++j)
+					v ^= accumulate_eval_cpu(x, eval0 + j);
 		}
 		c += cpu_click();
 
@@ -308,7 +321,7 @@ static int bench_accumulate_eval(void)
 	t_mean /= x;
 	t_var = t_var / x - (t_mean * t_mean);
 
-	printf("accumulate eval:  %.2f < %.2f +/- %.2f < %.2f\n", t_min, t_mean, sqrt(t_var), t_max);
+	printf("accumulate eval %-9s:  %.2f < %.2f +/- %.2f < %.2f\n", variants[use_gather], t_min, t_mean, sqrt(t_var), t_max);
 	return v;
 }
 
@@ -324,7 +337,13 @@ void bench(void)
 	v += bench_solve_1();
 	v += bench_mobility();
 	v += bench_stability();
-	v += bench_accumulate_eval();
+	v += bench_accumulate_eval(0);
+  #ifdef __AVX2__
+	v += bench_accumulate_eval(1);
+  #endif
+  #ifdef __AVX512VL__
+	v += bench_accumulate_eval(2);
+  #endif
 	printf("(meaningless result = %d)\n", v);
 }
 

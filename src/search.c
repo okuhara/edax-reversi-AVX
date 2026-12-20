@@ -1213,7 +1213,7 @@ void search_swap_parity(Search *search, const int x)
 {
 	search->eval.parity ^= QUADRANT_ID[x];
 }
-
+#if 0	// use movelist_get_moves
 /**
  * @brief Get a list of legal moves.
  *
@@ -1228,25 +1228,21 @@ void search_get_movelist(const Search *search, MoveList *movelist)
 {
 	Move *previous = movelist->move;
 	Move *move = movelist->move + 1;
-	vBoard vboard;
-	unsigned long long moves;
+	const Board *board = &search->board;
+	unsigned long long moves = board_get_moves(board);
 	int x;
 
-	vboard.bb = search->board;
-	moves = vboard_get_moves(vboard);
-	movelist->n_moves = 0;
 	foreach_bit(x, moves) {
-		move->x = x;
-		move->flipped = vboard_flip(vboard, x);
+		board_get_move_flip(board, x, move);
 		move->cost = 0;
 		previous = previous->next = move;
 		++move;
-		++(movelist->n_moves);
 	}
 	previous->next = NULL;
-	MSC_VZEROUPPER;
+	movelist->n_moves = move - movelist->move - 1;
+	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
 }
-
+#endif
 #if 0	// inlined
 /**
  * @brief Update the search state after a move.

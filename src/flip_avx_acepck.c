@@ -115,7 +115,9 @@ __m128i vectorcall mm_Flip(const __m128i OP, int pos)
 	rS = _mm256_or_si256(rS, _mm256_srlv_epi64(rS, _mm256_set_epi64x(28, 36, 32, 4)));
 		// apply flip if leftmost non-opponent is P
 	rE = _mm256_xor_si256(_mm256_andnot_si256(OO, mask), rP);	// masked Empty
-	flip = _mm256_and_si256(_mm256_andnot_si256(rS, mask), _mm256_cmpgt_epi64(rP, rE));
+        // `right_mask & cmp` is off the `rs` dependency chain (the longest in the
+        // kernel), so join it into `rs` with a single trailing ANDNOT.
+	flip = _mm256_andnot_si256(rS, _mm256_and_si256(mask, _mm256_cmpgt_epi64(rP, rE)));
 
 	mask = lrmask[pos].v4[1];
 		// left: non-opponent BLSMSK

@@ -109,7 +109,7 @@ typedef struct {
 	int book_reduce_index;                /**< book reducecount: a position from its number, 0 = binary search of the buckets, 1 = with a table of every 64 numbers (the default) */
 	int book_reduce_walk;                 /**< book reducecount with threads: 0 = walk by accumulated loss (the default), 1 = in the order of the groups (the children first) */
 
-	int use_gather;                       /**< use gather inst to accumulate eval: 0 = off, 1 = AVX gather, 2 = AVX512 gather
+	int use_gather;                       /**< use gather inst to accumulate eval: 0 = off, 1 = AVX gather, 2 = AVX512 gather */
 
 	/* search options of 2026-11-22 (search-b): every default keeps the search of v4.5.5-nikque.32, node for node, but
 	 * time_stop_master (a correction: only searches of several threads on a clock change) */

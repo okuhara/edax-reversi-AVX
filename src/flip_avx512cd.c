@@ -106,10 +106,11 @@ __m128i vectorcall mm_Flip(const __m128i OP, int pos)
 
 	__m512i outflank = _mm512_andnot_si512(OO, mask);
 		// right: look for non-opponent (or edge) bit with lzcnt
-	__m256i F4 = _mm256_srav_epi64(msb, _mm256_lzcnt_epi64(_mm512_castsi512_si256(outflank)));
+	__m256i F4 = _mm256_lzcnt_epi64(_mm512_castsi512_si256(outflank));
 		// left: look for non-opponent LS1B (in upper i64x4)
+		// The left-side LS1B chain is independent and fills part of the LZCNT -> VPSRAVQ gap. (from neural-reversi)
 	__m512i F8 = _mm512_xor_epi64(outflank, _mm512_add_epi64(outflank, minusone));	// BLSMSK
-	F8 = _mm512_inserti64x4(F8, F4, 0);
+	F8 = _mm512_inserti64x4(F8, _mm256_srav_epi64(msb, F4), 0);
 	// __m512i F8 = _mm512_mask_xor_epi64(_mm512_castsi256_si512(F4), 0xf0, outflank, _mm512_add_epi64(outflank, minusone));
 		// outflank and opponent inbetween
 	F8 = _mm512_and_si512(F8, mask);
@@ -124,49 +125,109 @@ __m128i vectorcall mm_Flip(const __m128i OP, int pos)
 {
 	__m256i PP = _mm256_broadcastq_epi64(OP);
 	__m256i OO = _mm256_broadcastq_epi64(_mm_unpackhi_epi64(OP, OP));
-	__m256i minusone = _mm256_set1_epi64x(-1);
-
-		// right: look for player (or edge) bit with lzcnt
 	__m256i	rM = lrmask[pos].v4[0];
-  #if 1 // use mask by acepck
-	__m256i	rP = _mm256_and_si256(PP, rM);
-		// shadow mask lower than leftmost P
-	__m256i	t0 = _mm256_srlv_epi64(minusone, _mm256_lzcnt_epi64(rP));
-		// apply flip if leftmost non-opponent is P
-	// __m256i rE = _mm256_andnot_si256(_mm256_or_si256(OO, PP), rM);
-	__m256i	rE = _mm256_ternarylogic_epi64(OO, PP, rM, 0x02);	// masked empty
-	// __m256i FF = _mm256_maskz_andnot_epi64(_mm256_cmpgt_epi64_mask(rP, rE), t0, rM);
-	__m256i FF = _mm256_ternarylogic_epi64(_mm256_cmpgt_epi64(rP, rE), t0, rM, 0x20);
-
-  #else // use prove
-	__m256i msb = _mm256_slli_epi64(minusone, 63);
-		// outflank P, or 0 if leftmost non-opponent is empty
-	__m256i t0 = _mm256_and_si256(_mm256_srlv_epi64(msb, _mm256_lzcnt_epi64(_mm256_andnot_si256(OO, rM))), PP);
-		// clear masked OO lower than outflank
-	// __m256i FF = _mm256_andnot_si256(_mm256_add_epi64(t0, minusone), _mm256_and_si256(OO, rM));
-	__m256i FF = _mm256_ternarylogic_epi64(_mm256_add_epi64(t0, minusone), OO, rM, 0x08);
-  #endif
-		// left: look for non-opponent LS1B
 	__m256i lM = lrmask[pos].v4[1];
-	__m256i lO = _mm256_andnot_si256(OO, lM);
-  #if 1 // BLSMSK
-	// __m256i t2 = _mm256_xor_si256(_mm256_add_epi64(lO, minusone), lO);	// BLSMSK
-	// t2 = _mm256_and_si256(lM, t2);	// non-opponent LS1B and opponent inbetween
-	__m256i t2 = _mm256_ternarylogic_epi64(lM, _mm256_add_epi64(lO, minusone), lO, 0x60);
-		// apply flip if P is in mask, i.e. LS1B is P
-	// FF = _mm256_mask_or_epi64(FF, _mm256_test_epi64_mask(PP, t2), FF, _mm256_andnot_si256(PP, t2));
-	FF = _mm256_mask_ternarylogic_epi64(FF, _mm256_test_epi64_mask(PP, t2), PP, t2, 0xf2);
+		// right: look for player (or edge) bit with lzcnt
+  #if 1 // LZCNT probe for left, LS1B for right
+	__m256i rO = _mm256_lzcnt_epi64(_mm256_andnot_si256(OO, rM));
 
-  #else // LS1B
+		// The left-side LS1B chain is independent and fills part of the LZCNT -> VPSRLVQ gap. (from neural-reversi)
+	__m256i lO = _mm256_andnot_si256(OO, lM);
 	// lO = _mm256_and_si256(lO, _mm256_sub_epi64(_mm256_setzero_si256(), lO));	// LS1B
 	// lO = _mm256_and_si256(lO, PP);
 	lO = _mm256_ternarylogic_epi64(lO, _mm256_sub_epi64(_mm256_setzero_si256(), lO), PP, 0x80);
 		// set all bits if outflank = 0, otherwise higher bits than outflank
 	__m256i lE = _mm256_sub_epi64(_mm256_cmpeq_epi64(lO, _mm256_setzero_si256()), lO);
-	// FF = _mm256_or_si256(FF, _mm256_andnot_si256(lE, lM));
-	FF = _mm256_ternarylogic_epi64(FF, lE, lM, 0xf2);
-  #endif
 
+		// right again: outflank P, or 0 if leftmost non-opponent is empty
+	rO = _mm256_and_si256(_mm256_srlv_epi64(_mm256_set1_epi64x(0x8000000000000000), rO), PP);
+		// clear masked OO lower than outflank
+	// __m256i FF = _mm256_and_si256(_mm256_xor_si256(_mm256_sub_epi64(_mm256_setzero_si256(), rO), rO), rM);
+	__m256i FF = _mm256_ternarylogic_epi64(_mm256_sub_epi64(_mm256_setzero_si256(), rO), rO, rM, 0x28);
+		// left again: apply flip if P is in mask, i.e. LS1B is P
+	// FF = _mm256_or_epi64(FF, _mm256_andnot_si256(lE, lM));
+	FF = _mm256_ternarylogic_epi64(FF, lE, lM, 0xf2);
+
+  #else // VCMPGTQ by acepack for right, BLSMSK for left, using mask registers
+	__m256i	rP = _mm256_and_si256(PP, rM);
+	__m256i	rO = _mm256_lzcnt_epi64(rP);
+	// __m256i rE = _mm256_andnot_si256(_mm256_or_si256(OO, PP), rM);
+	__m256i	rE = _mm256_ternarylogic_epi64(OO, PP, rM, 0x02);	// masked empty
+		// apply flip if leftmost non-opponent is P
+	__mmask8 rK = _mm256_cmpgt_epi64_mask(rP, rE);
+
+		// left: look for non-opponent LS1B
+	__m256i lO = _mm256_andnot_si256(OO, lM);
+	__m256i minusone = _mm256_set1_epi64x(-1);
+	// __m256i t2 = _mm256_xor_si256(_mm256_add_epi64(lO, minusone), lO);	// BLSMSK
+	// t2 = _mm256_and_si256(lM, t2);	// non-opponent LS1B and opponent inbetween
+	__m256i t2 = _mm256_ternarylogic_epi64(lM, _mm256_add_epi64(lO, minusone), lO, 0x60);
+		// apply flip if P is in mask, i.e. LS1B is P
+	__m256i FF = _mm256_maskz_andnot_epi64(_mm256_test_epi64_mask(PP, t2), PP, t2);
+
+		// right again: shadow mask lower than leftmost P
+	// FF = _mm256_mask_or_epi64(rK, FF, _mm256_andnot_epi64(_mm256_srlv_epi64(minusone, rO), rM));
+	FF = _mm256_mask_ternarylogic_epi64(FF, rK, _mm256_srlv_epi64(minusone, rO), rM, 0xf2);
+  #endif
 	return _mm_or_si128(_mm256_castsi256_si128(FF), _mm256_extracti128_si256(FF, 1));
 }
 #endif
+
+/**
+ * Compute 2 flipped discs simultaneously when playing on square pos0 and pos1.
+ *
+ * @param pos0 one player's move.
+ * @param pos1 the other player's move.
+ * @param flip1 flipped disc pattern for pos1.
+ * @param OP player's disc pattern in lane 0, opponent's disc pattern in lane 1.
+ * @return flipped disc pattern for pos0 in lane 0-3, for pos1 in lane 4-7.
+ */
+__m512i vectorcall board_get_2_moves_flip(const __m128i OP, int pos0, int pos1)
+{
+	__m512i PP = _mm512_broadcastq_epi64(OP);
+	__m512i OO = _mm512_broadcastq_epi64(_mm_unpackhi_epi64(OP, OP));
+	__m512i	rM = _mm512_inserti64x4(_mm512_castsi256_si512(lrmask[pos0].v4[0]), lrmask[pos1].v4[0], 1);
+	__m512i lM = _mm512_inserti64x4(_mm512_castsi256_si512(lrmask[pos0].v4[1]), lrmask[pos1].v4[1], 1);
+		// right: look for player (or edge) bit with lzcnt
+  #if 0 // LZCNT probe for left, LS1B for right
+	__m512i rO = _mm512_lzcnt_epi64(_mm512_andnot_si512(OO, rM));
+
+		// The left-side LS1B chain is independent and fills part of the LZCNT -> VPSRLVQ gap. (from neural-reversi)
+	__m512i lO = _mm512_andnot_si512(OO, lM);
+	lO = _mm512_and_si512(lO, _mm512_sub_epi64(_mm512_setzero_si512(), lO));	// LS1B
+		// set higher bits than outflank
+	__m512i lE = _mm512_sub_epi64(_mm512_setzero_si512(), lO);
+
+		// right again: outflank P, or 0 if leftmost non-opponent is empty
+	rO = _mm512_and_si512(_mm512_srlv_epi64(_mm512_set1_epi64(0x8000000000000000), rO), PP);
+		// clear masked OO lower than outflank
+	__m512i FF = _mm512_ternarylogic_epi64(_mm512_sub_epi64(_mm512_setzero_si512(), rO), rO, rM, 0x28);
+		// left again: apply flip if P is in mask, i.e. LS1B is P
+	// FF = _mm512_mask_or_epi64(FF, _mm512_test_epi64_mask(PP, lO), FF, _mm512_andnot_si512(lE, lM));
+	FF = _mm512_mask_ternarylogic_epi64(FF, _mm512_test_epi64_mask(PP, lO), lE, lM, 0xf2);
+
+  #else	// VCMPGTQ by acepack for right, BLSMSK for left
+	__m512i	rP = _mm512_and_si512(PP, rM);
+	__m512i	rO = _mm512_lzcnt_epi64(rP);
+	// __m512i rE = _mm512_andnot_si512(_mm512_or_si512(OO, PP), rM);
+	__m512i	rE = _mm512_ternarylogic_epi64(OO, PP, rM, 0x02);	// masked empty
+		// apply flip if leftmost non-opponent is P
+	__mmask8 rK = _mm512_cmpgt_epi64_mask(rP, rE);
+
+		// left: look for non-opponent LS1B
+	__m512i lO = _mm512_andnot_si512(OO, lM);
+	__m512i minusone = _mm512_set1_epi64(-1);
+	// __m512i t2 = _mm512_xor_si512(_mm512_add_epi64(lO, minusone), lO);	// BLSMSK
+	// t2 = _mm512_and_si512(lM, t2);	// non-opponent LS1B and opponent inbetween
+	__m512i t2 = _mm512_ternarylogic_epi64(lM, _mm512_add_epi64(lO, minusone), lO, 0x60);
+		// apply flip if P is in mask, i.e. LS1B is P
+	__m512i FF = _mm512_maskz_andnot_epi64(_mm512_test_epi64_mask(PP, t2), PP, t2);
+
+		// right again: shadow mask lower than leftmost P
+	// FF = _mm512_mask_or_epi64(rK, FF, _mm512_andnot_epi64(_mm512_srlv_epi64(minusone, rO), rM));
+	FF = _mm512_mask_ternarylogic_epi64(FF, rK, _mm512_srlv_epi64(minusone, rO), rM, 0xf2);
+  #endif
+	FF = _mm512_or_si512(FF, _mm512_permutex_epi64(FF, 0x4e));
+	FF = _mm512_or_si512(FF, _mm512_permutex_epi64(FF, 0xb1));
+	return FF;
+}

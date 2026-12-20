@@ -39,7 +39,7 @@ int search_eval_0(Search *search)
 	SEARCH_STATS(++statistics.n_search_eval_0);
 	SEARCH_UPDATE_EVAL_NODES(search->n_nodes);
 
-	score = accumulate_eval(60 - search->eval.n_empties,  &search->eval);
+	score = accumulate_eval_cpu(60 - search->eval.n_empties,  &search->eval);
 
 	if (score > 0) score += 64;	else score -= 64;
 	score /= 128;
@@ -65,6 +65,7 @@ int search_eval_0(Search *search)
  * @param moves Next turn legal moves.
  * @return An evaluated min score.
  */
+
 #define DECLARE_SEARCH_EVAL_1(SEARCH_EVAL_1,EVAL_UPDATE_LEAF,ACCUMULATE_EVAL) \
 int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)\
 {\
@@ -123,12 +124,96 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 	return bestscore;\
 }
 
+// Use board_get_2_moves_flip (AVX512 only)
+#define DECLARE_SEARCH_EVAL_1_512(SEARCH_EVAL_1,EVAL_UPDATE_LEAF,ACCUMULATE_EVAL) \
+int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)\
+{\
+	int x, x0, score, bestscore, alphathres;\
+	unsigned long long flipped, flipped0;\
+	Eval Ev;\
+	vBoard board0;\
+\
+	SEARCH_STATS(++statistics.n_search_eval_1);\
+	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);\
+\
+	if (moves) {\
+		bestscore = SCORE_INF * 128;	/* min stage */\
+		if (alpha < SCORE_MIN + 1) alphathres = ((SCORE_MIN + 1) * 128) + 64;\
+		else alphathres = (alpha * 128) + 63 + (int) (alpha < 0);	/* highest score rounded to alpha */\
+\
+		board0.bb = search->board;\
+		x = NOMOVE;\
+		do {\
+			do {\
+				x = search->empties[x].next;\
+			} while (!(moves & x_to_bit(x)));\
+			moves &= ~x_to_bit(x);\
+\
+			if (moves) {\
+				x0 = x;\
+				do {\
+					x = search->empties[x].next;\
+				} while (!(moves & x_to_bit(x)));\
+				moves &= ~x_to_bit(x);\
+\
+				__m512i FF = board_get_2_moves_flip(board0.v2, x0, x);\
+				flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
+				flipped = _mm_cvtsi128_si64(_mm512_extracti64x2_epi64(FF, 2));\
+\
+				if (flipped0 == search->board.opponent)\
+					return SCORE_MIN;	/* wipeout */\
+\
+				eval_update_avx512(x0, flipped0, &Ev, &search->eval);\
+				SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
+\
+				score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
+				if (score < bestscore) {\
+					bestscore = score;\
+					if (bestscore <= alphathres) break;\
+				}\
+			} else\
+				flipped = vboard_flip(board0, x);\
+\
+			if (flipped == search->board.opponent)\
+				return SCORE_MIN;	/* wipeout */\
+\
+			eval_update_avx512(x, flipped, &Ev, &search->eval);\
+			SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
+\
+			score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
+			if (score < bestscore)\
+				bestscore = score;\
+		} while (moves && (bestscore > alphathres));\
+\
+		if (bestscore >= 0) bestscore += 64; else bestscore -= 64;\
+		bestscore /= 128;\
+\
+		if (bestscore < SCORE_MIN + 1) bestscore = SCORE_MIN + 1;\
+		if (bestscore > SCORE_MAX - 1) bestscore = SCORE_MAX - 1;\
+\
+	} else {\
+		moves = get_moves(search->board.opponent, search->board.player);\
+		if (moves) {\
+			search_update_pass_midgame(search, &Ev);\
+			bestscore = -SEARCH_EVAL_1(search, -beta, -alpha, moves);\
+			search_restore_pass_midgame(search, &Ev);\
+		} else { /* game over */\
+			bestscore = -search_solve(search);\
+		}\
+	}\
+\
+	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);\
+	return bestscore;\
+}
+
+#if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+DECLARE_SEARCH_EVAL_1_512(search_eval_1_cpu, eval_update_avx512, accumulate_eval_cpu)
+DECLARE_SEARCH_EVAL_1_512(search_eval_1_gather512, eval_update_avx512, accumulate_eval_gather512)
+#else
 DECLARE_SEARCH_EVAL_1(search_eval_1_cpu, eval_update_leaf, accumulate_eval_cpu)
+#endif
 #ifdef __AVX2__
 DECLARE_SEARCH_EVAL_1(search_eval_1_gather, eval_update_leaf, accumulate_eval_gather)
-#endif
-#ifdef __AVX512VL__
-DECLARE_SEARCH_EVAL_1(search_eval_1_gather512, eval_update_avx512, accumulate_eval_gather512)
 #endif
 
 /**
@@ -144,8 +229,8 @@ DECLARE_SEARCH_EVAL_1(search_eval_1_gather512, eval_update_avx512, accumulate_ev
  */
 int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 {
-	int x, bestscore, score;
-	unsigned long long flipped;
+	int x, bestscore, score, x_next;
+	unsigned long long flipped, flip_next, childmoves;
 	Eval eval0;
 	vBoard board0;
 
@@ -162,64 +247,66 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 		eval0.feature = search->eval.feature;
 		eval0.n_empties = search->eval.n_empties--;
 		board0.bb = search->board;
-		x = NOMOVE;
-#ifdef __AVX2__
-		if (options.use_gather == 1)
-			do {
-				do {
-					x = search->empties[x].next;
-				} while (!(moves & x_to_bit(x)));
-
+		x = x_next = NOMOVE;
+		do {
+  #if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+			if (x_next != NOMOVE) {
+				x = x_next;
+				x_next = NOMOVE;
 				moves &= ~x_to_bit(x);
-				flipped = vboard_next(board0, x, &search->board);
-				eval_update_leaf(x, flipped, &search->eval, &eval0);
-				score = search_eval_1_gather(search, alpha, beta, board_get_moves(&search->board));
+				flipped = flip_next;
+				search->board.opponent = board0.bb.player ^ (flipped | x_to_bit(x));
+				search->board.player = board0.bb.opponent ^ flipped;
 
-				if (score > bestscore) {
-					bestscore = score;
-					if (bestscore >= beta) break;
-					else if (bestscore > alpha) alpha = bestscore;
-				}
-			} while (moves);
-  #ifdef __AVX512VL__
-		else if (options.use_gather > 1)
-			do {
-				do {
-					x = search->empties[x].next;
-				} while (!(moves & x_to_bit(x)));
-
-				moves &= ~x_to_bit(x);
-				flipped = vboard_next(board0, x, &search->board);
-				eval_update_avx512(x, flipped, &search->eval, &eval0);
-				score = search_eval_1_gather512(search, alpha, beta, board_get_moves(&search->board));
-
-				if (score > bestscore) {
-					bestscore = score;
-					if (bestscore >= beta) break;
-					else if (bestscore > alpha) alpha = bestscore;
-				}
-			} while (moves);
+			} else
   #endif
-		else
-#endif
-			do {
+			{
 				do {
 					x = search->empties[x].next;
 				} while (!(moves & x_to_bit(x)));
-
 				moves &= ~x_to_bit(x);
-				// search->empties[prev].next = search->empties[x].next;	// let search_eval_1 skip the last occupied
-				flipped = vboard_next(board0, x, &search->board);
-				eval_update_leaf(x, flipped, &search->eval, &eval0);
-				score = search_eval_1_cpu(search, alpha, beta, board_get_moves(&search->board));
-				// search->empties[prev].next = x;	// restore
+  #if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+				if (moves) {
+					x_next = x;
+					do {
+						x_next = search->empties[x_next].next;
+					} while (!(moves & x_to_bit(x_next)));
 
-				if (score > bestscore) {
-					bestscore = score;
-					if (bestscore >= beta) break;
-					else if (bestscore > alpha) alpha = bestscore;
-				}
-			} while (moves);
+					__m512i FF = board_get_2_moves_flip(board0.v2, x, x_next);
+					flipped = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));
+					flip_next = _mm_cvtsi128_si64(_mm512_extracti64x2_epi64(FF, 2));
+
+					__m128i OP = _mm_xor_si128(board0.v2, _mm_or_si128(_mm512_castsi512_si128(FF),
+						_mm_loadl_epi64((__m128i *) &X_TO_BIT[x])));
+					_mm_storeu_si128((__m128i *) &search->board, _mm_shuffle_epi32(OP, 0x4e));
+				} else
+  #endif
+					flipped = vboard_next(board0, x, &search->board);
+			}
+
+			childmoves = board_get_moves(&search->board);
+  #ifdef __AVX512VL
+			if (options.use_gather > 1) {
+				eval_update_avx512(x, flipped, &search->eval, &eval0);
+				score = search_eval_1_gather512(search, alpha, beta, childmoves);
+			} else
+  #endif
+			{
+				eval_update_leaf(x, flipped, &search->eval, &eval0);
+  #ifdef __AVX2__
+				if (options.use_gather >= 1)
+					score = search_eval_1_gather(search, alpha, beta, childmoves);
+				else
+  #endif
+					score = search_eval_1_cpu(search, alpha, beta, childmoves);
+			}
+
+			if (score > bestscore) {
+				bestscore = score;
+				if (bestscore >= beta) break;
+				else if (bestscore > alpha) alpha = bestscore;
+			}
+		} while (moves);
 		search->eval.feature = eval0.feature;
 		search->eval.n_empties = eval0.n_empties;
 		search->board = board0.bb;

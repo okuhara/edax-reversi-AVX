@@ -56,7 +56,7 @@ char* move_to_string(const int, const int, char*);
 
 void tune_move_evaluate(struct Search*, const char*, const char*);
 
-int movelist_get_moves(MoveList*, const struct Board*);
+void movelist_get_moves(MoveList*, const struct Board*);
 void movelist_print(const MoveList*, const int, FILE*);
 Move* movelist_sort_bestmove(MoveList*, const int);
 void movelist_evaluate_fast(MoveList*, struct Search*, const unsigned char [2]);

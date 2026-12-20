@@ -186,29 +186,50 @@ enum {
 /**
  * @brief Get moves from a position.
  *
+ * Compute the complete list of legal moves and store it into a simple linked
+ * list, to fasten ulterior move sorting.
+ * Note: at this point the list is sorted from A1 to H8 (i.e. unsorted).
+ *
  * @param movelist movelist.
  * @param board board.
  * @return move number.
  */
-int movelist_get_moves(MoveList *movelist, const Board *board)
+void movelist_get_moves(MoveList *movelist, const Board *board)
 {
 	Move *previous = movelist->move;
-	Move *move;
-	unsigned long long moves = board_get_moves(board);
-	int x, n;
-
-	n = 0;
+	Move *move = movelist->move + 1;
+	vBoard vboard = { *board };
+	unsigned long long moves = vboard_get_moves(vboard);
+	int x;
+#if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+	Move *pending = NULL;
 	foreach_bit (x, moves) {
-		move = previous + 1;
-		previous->next = move;
-		board_get_move_flip(board, x, move);
-		// move->score = -SCORE_INF;	// -INT_MAX?
-		previous = move;
-		++n;
+		move->x = x;
+		if (pending) {
+			__m512i FF = board_get_2_moves_flip(vboard.v2, x, pending->x);
+			_mm_storel_epi64((__m128i *) &move->flipped, _mm512_castsi512_si128(FF));
+			_mm_storel_epi64((__m128i *) &pending->flipped, _mm512_extracti64x2_epi64(FF, 2));
+			pending = NULL;
+		} else pending = move;
+		move->cost = 0;
+		previous = previous->next = move;
+		++move;
 	}
+	if (pending) pending->flipped = vboard_flip(vboard, pending->x);
+
+#else
+	foreach_bit (x, moves) {
+		move->x = x;
+		move->flipped = vboard_flip(vboard, x);
+		move->cost = 0;
+		previous = previous->next = move;
+		++move;
+	}
+#endif
 	previous->next = NULL;
-	movelist->n_moves = n;
-	return n;
+	movelist->n_moves = move - movelist->move - 1;
+	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
+	MSC_VZEROUPPER;
 }
 
 /**

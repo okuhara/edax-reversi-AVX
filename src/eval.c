@@ -988,7 +988,6 @@ int accumulate_eval_cpu(int ply, Eval *eval)
 #ifdef __AVX2__
 int accumulate_eval_gather(int ply, Eval *eval)
 {
-	unsigned short *f = eval->feature.us;
 	const Eval_weight *w;
 	int b0 = ply & 1;	// even/odd ply interleaved for aligned VPGATHERDD access (4.5.5)
 	enum {
@@ -1046,14 +1045,14 @@ int accumulate_eval_gather(int ply, Eval *eval)
 	__m128i S = _mm_add_epi32(D, _mm_add_epi32(_mm256_castsi256_si128(SS), _mm256_extracti128_si256(SS, 1)));
 		// https://stackoverflow.com/questions/6996764/fastest-way-to-do-horizontal-sse-vector-sum-or-other-reduction
 	S = _mm_add_epi32(S, _mm_unpackhi_epi64(S, S));
-	return _mm_cvtsi128_si32(_mm_add_epi32(S, _mm_shufflelo_epi16(S, 0x4e))) + *(w->S8x4[f[28]]) + *(w->S8x4[f[29]]) + *(w->S0);
+	return _mm_cvtsi128_si32(_mm_add_epi32(S, _mm_shufflelo_epi16(S, 0x4e)))
+		+ *(w->S8x4[eval->feature.us[28]]) + *(w->S8x4[eval->feature.us[29]]) + *(w->S0);
 }
 #endif
 
 #ifdef __AVX512VL__
 int accumulate_eval_gather512(int ply, Eval *eval)
 {
-	unsigned short *f = eval->feature.us;
 	int b0 = ply & 1;	// even/odd ply interleaved for aligned VPGATHERDD access (4.5.5)
 	enum {
 		W_C9 = offsetof(Eval_weight, C9) / (sizeof(EVAL_WEIGHT_ELEMENT) * 2),

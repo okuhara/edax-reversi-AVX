@@ -185,7 +185,8 @@ void search_check_timeout(Search *search);
 void search_set_task_number(Search*, const int);
 
 void search_swap_parity(Search*, const int);
-void search_get_movelist(const Search*, MoveList*);
+// void search_get_movelist(const Search*, MoveList*);
+#define search_get_movelist(search,movelist)	movelist_get_moves((movelist), &((search)->board))
 // void search_update_endgame(Search*, const Move*);
 // void search_restore_endgame(Search*, const Move*);
 // void search_pass_endgame(Search*);
