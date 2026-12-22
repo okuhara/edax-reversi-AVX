@@ -567,7 +567,7 @@ static inline unsigned long long cpu_click(void)
 
 /** vzeroupper */
 // AVX to SSE transition points checked with VC 19.52 d2vzeroupper- build and sde -ast.
-#if defined(_MSC_VER) && defined(__AVX__) // && d2vzeroupper-
+#if defined(__AVX__) // && defined(_MSC_VER) // && d2vzeroupper-
 	#define	MSC_VZEROUPPER	_mm256_zeroupper()
 #else
 	#define	MSC_VZEROUPPER
