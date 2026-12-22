@@ -124,7 +124,7 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 	return bestscore;\
 }
 
-// Use board_get_2_moves_flip (AVX512 only)
+// Use double_flip (AVX512 only)
 #define DECLARE_SEARCH_EVAL_1_512(SEARCH_EVAL_1,EVAL_UPDATE_LEAF,ACCUMULATE_EVAL) \
 int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)\
 {\
@@ -156,7 +156,7 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 				} while (!(moves & x_to_bit(x)));\
 				moves &= ~x_to_bit(x);\
 \
-				__m512i FF = board_get_2_moves_flip(board0.v2, x0, x);\
+				__m512i FF = double_flip(board0.v2, x0, x);\
 				flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
 				flipped = _mm_cvtsi128_si64(_mm512_extracti64x2_epi64(FF, 2));\
 \
@@ -206,11 +206,14 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 	return bestscore;\
 }
 
-#if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+#ifdef AVX512_PREFER512
 DECLARE_SEARCH_EVAL_1_512(search_eval_1_cpu, eval_update_avx512, accumulate_eval_cpu)
 DECLARE_SEARCH_EVAL_1_512(search_eval_1_gather512, eval_update_avx512, accumulate_eval_gather512)
 #else
 DECLARE_SEARCH_EVAL_1(search_eval_1_cpu, eval_update_leaf, accumulate_eval_cpu)
+  #ifdef __AVX512VL__
+DECLARE_SEARCH_EVAL_1(search_eval_1_gather512, eval_update_leaf, accumulate_eval_gather512)
+  #endif
 #endif
 #ifdef __AVX2__
 DECLARE_SEARCH_EVAL_1(search_eval_1_gather, eval_update_leaf, accumulate_eval_gather)
@@ -229,8 +232,8 @@ DECLARE_SEARCH_EVAL_1(search_eval_1_gather, eval_update_leaf, accumulate_eval_ga
  */
 int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 {
-	int x, bestscore, score, x_next;
-	unsigned long long flipped, flip_next, childmoves;
+	int x, bestscore, score;
+	unsigned long long flipped, childmoves;
 	Eval eval0;
 	vBoard board0;
 
@@ -247,44 +250,56 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 		eval0.feature = search->eval.feature;
 		eval0.n_empties = search->eval.n_empties--;
 		board0.bb = search->board;
-		x = x_next = NOMOVE;
+		x = NOMOVE;
 		do {
-  #if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
-			if (x_next != NOMOVE) {
-				x = x_next;
-				x_next = NOMOVE;
-				moves &= ~x_to_bit(x);
-				flipped = flip_next;
-				search->board.opponent = board0.bb.player ^ (flipped | x_to_bit(x));
-				search->board.player = board0.bb.opponent ^ flipped;
-
-			} else
-  #endif
-			{
+			do {
+				x = search->empties[x].next;
+			} while (!(moves & x_to_bit(x)));
+			moves &= ~x_to_bit(x);
+  #ifdef AVX512_PREFER512	// use double_flip, double_get_moves
+			if (moves) {
+				int x0 = x;
 				do {
 					x = search->empties[x].next;
 				} while (!(moves & x_to_bit(x)));
 				moves &= ~x_to_bit(x);
-  #if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
-				if (moves) {
-					x_next = x;
-					do {
-						x_next = search->empties[x_next].next;
-					} while (!(moves & x_to_bit(x_next)));
 
-					__m512i FF = board_get_2_moves_flip(board0.v2, x, x_next);
-					flipped = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));
-					flip_next = _mm_cvtsi128_si64(_mm512_extracti64x2_epi64(FF, 2));
+				__m512i F8 = double_flip(board0.v2, x0, x);
+				__m128i F1 = _mm512_extracti64x2_epi64(F8, 2);
+				__m128i OP0 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x0]));
+				__m128i OP1 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x]));
+				OP0 = _mm_shuffle_epi32(_mm_xor_si128(OP0, _mm512_castsi512_si128(F8)), 0x4e);
+				OP1 = _mm_shuffle_epi32(_mm_xor_si128(OP1, F1), 0x4e);
+				flipped = _mm_cvtsi128_si64(_mm512_castsi512_si128(F8));
+				_mm_storeu_si128((__m128i *) &search->board, OP0);
 
-					__m128i OP = _mm_xor_si128(board0.v2, _mm_or_si128(_mm512_castsi512_si128(FF),
-						_mm_loadl_epi64((__m128i *) &X_TO_BIT[x])));
-					_mm_storeu_si128((__m128i *) &search->board, _mm_shuffle_epi32(OP, 0x4e));
-				} else
+				__m256i MM = double_get_moves(_mm256_inserti128_si256(_mm256_castsi128_si256(OP0), OP1, 1));
+				childmoves = _mm_cvtsi128_si64(_mm256_castsi256_si128(MM));
+
+				eval_update_avx512(x0, flipped, &search->eval, &eval0);
+				if (options.use_gather > 1)
+					score = search_eval_1_gather512(search, alpha, beta, childmoves);
+				else if (options.use_gather >= 1)
+					score = search_eval_1_gather(search, alpha, beta, childmoves);
+				else
+					score = search_eval_1_cpu(search, alpha, beta, childmoves);
+
+				if (score > bestscore) {
+					bestscore = score;
+					if (bestscore >= beta) break;
+					else if (bestscore > alpha) alpha = bestscore;
+				}
+
+				flipped = _mm_cvtsi128_si64(F1);
+				_mm_storeu_si128((__m128i *) &search->board, OP1);
+				childmoves = _mm256_extract_epi64(MM, 2);
+
+			} else
   #endif
-					flipped = vboard_next(board0, x, &search->board);
+			{
+				flipped = vboard_next(board0, x, &search->board);
+				childmoves = board_get_moves(&search->board);
 			}
-
-			childmoves = board_get_moves(&search->board);
   #ifdef __AVX512VL
 			if (options.use_gather > 1) {
 				eval_update_avx512(x, flipped, &search->eval, &eval0);

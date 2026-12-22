@@ -182,7 +182,7 @@ __m128i vectorcall mm_Flip(const __m128i OP, int pos)
  * @param OP player's disc pattern in lane 0, opponent's disc pattern in lane 1.
  * @return flipped disc pattern for pos0 in lane 0-3, for pos1 in lane 4-7.
  */
-__m512i vectorcall board_get_2_moves_flip(const __m128i OP, int pos0, int pos1)
+__m512i vectorcall double_flip(const __m128i OP, int pos0, int pos1)
 {
 	__m512i PP = _mm512_broadcastq_epi64(OP);
 	__m512i OO = _mm512_broadcastq_epi64(_mm_unpackhi_epi64(OP, OP));

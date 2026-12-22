@@ -117,6 +117,9 @@ int board_count_empties(const Board *board);
 	void init_neon (void);
 	unsigned long long get_moves_sse(unsigned long long, unsigned long long);
 #endif
+#if defined(__AVX512VL__) && defined(AVX512_PREFER512)
+	__m256i vectorcall double_get_moves(__m256i);
+#endif
 
 extern unsigned char edge_stability[256 * 256];
 
@@ -241,7 +244,7 @@ extern unsigned char edge_stability[256 * 256];
 	#define	board_flip(board,x)	Flip((x), (board)->player, (board)->opponent)
 #endif
 #if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
-	__m512i vectorcall board_get_2_moves_flip(const __m128i, int, int);
+	__m512i vectorcall double_flip(const __m128i, int, int);
 #endif
 
 #ifndef vboard_flip

@@ -296,10 +296,10 @@ unsigned long long board_next_neon(uint64x2_t OP, const int x, Board *next)
 
 unsigned long long vectorcall get_moves_avx(__m256i PP, __m256i OO)
 {
-	__m256i	MM, flip_l, flip_r, pre_l, pre_r, shift2;
-	__m128i	M;
+	__m256i MM, flip_l, flip_r, pre_l, pre_r, shift2;
+	__m128i M;
 	const __m256i shift1897 = _mm256_set_epi64x(7, 9, 8, 1);
-	__m256i	mOO = _mm256_and_si256(OO, _mm256_set_epi64x(0x007E7E7E7E7E7E00, 0x007E7E7E7E7E7E00, 0x00FFFFFFFFFFFF00, 0x7E7E7E7E7E7E7E7E));
+	__m256i mOO = _mm256_and_si256(OO, _mm256_set_epi64x(0x007E7E7E7E7E7E00, 0x007E7E7E7E7E7E00, 0x00FFFFFFFFFFFF00, 0x7E7E7E7E7E7E7E7E));
 	__m128i occupied = _mm_or_si128(_mm256_castsi256_si128(PP), _mm256_castsi256_si128(OO));
 
 	flip_l = _mm256_and_si256(mOO, _mm256_sllv_epi64(PP, shift1897));
@@ -323,7 +323,7 @@ unsigned long long vectorcall get_moves_avx(__m256i PP, __m256i OO)
 
 unsigned long long get_moves(const unsigned long long P, const unsigned long long O)
 {
-	__m128i	PP, OO, mOO, MM, r1, occupied, flip, pre;
+	__m128i PP, OO, mOO, MM, r1, occupied, flip, pre;
 
 	PP  = _mm_set_epi64x(vertical_mirror(P), P);
 	OO = _mm_set_epi64x(vertical_mirror(O), O);
@@ -373,7 +373,7 @@ unsigned long long get_moves(const unsigned long long P, const unsigned long lon
 unsigned long long get_moves(const unsigned long long P, const unsigned long long O)
 {
 	unsigned long long moves, mO, flip1, pre1, flip8, pre8;
-	__m128i	PP, mOO, MM, flip, pre;
+	__m128i PP, mOO, MM, flip, pre;
 
 	mO = O & 0x7e7e7e7e7e7e7e7eULL;
 	PP  = _mm_set_epi64x(vertical_mirror(P), P);
@@ -479,8 +479,8 @@ unsigned long long get_moves_sse(unsigned long long P, unsigned long long O)
 
 unsigned long long get_moves_sse(const unsigned long long P, const unsigned long long O)
 {
-	unsigned int	mO, movesL, movesH, flip1, pre1;
-	__m128i	OP, rOP, PP, OO, MM, flip, pre;
+	unsigned int mO, movesL, movesH, flip1, pre1;
+	__m128i OP, rOP, PP, OO, MM, flip, pre;
 
 		// vertical_mirror in PP[1], OO[1]
 	OP  = _mm_unpacklo_epi64(_mm_cvtsi64_si128(P), _mm_cvtsi64_si128(O));   	mO = (unsigned int) O & 0x7e7e7e7eU;
@@ -630,6 +630,43 @@ unsigned long long get_moves_sse(const unsigned long long P, const unsigned long
 
   #endif // hasSSE2
 #endif // x86
+
+/**
+ * @brief get 2 board moves simultaneously.
+ *
+ * @param OP1_OP0 bitboard0 in lane 0-1, bitboard1 in lane 2-3.
+ * @return all legal moves for board0 in lane 0-1, for board1 in lane 2-3.
+ */
+#if defined(__AVX512VL__) && defined(AVX512_PREFER512)
+__m256i vectorcall double_get_moves(__m256i OP1_OP0)
+{
+	__m512i MM, flip_l, flip_r, pre_l, pre_r, shift2;
+	const __m512i shift1897 = _mm512_set_epi64(7, 9, 7, 9, 8, 1, 8, 1);
+	__m256i P1P1P0P0 = _mm256_unpacklo_epi64(OP1_OP0, OP1_OP0);
+	__m256i O1O1O0O0 = _mm256_unpackhi_epi64(OP1_OP0, OP1_OP0);
+	__m512i PP = _mm512_inserti64x4(_mm512_castsi256_si512(P1P1P0P0), P1P1P0P0, 1);
+	__m512i OO = _mm512_inserti64x4(_mm512_castsi256_si512(O1O1O0O0), O1O1O0O0, 1);
+	__m512i mOO = _mm512_and_si512(OO, _mm512_set_epi64(0x007E7E7E7E7E7E00, 0x007E7E7E7E7E7E00, 0x007E7E7E7E7E7E00, 0x007E7E7E7E7E7E00,
+		0x00FFFFFFFFFFFF00, 0x7E7E7E7E7E7E7E7E, 0x00FFFFFFFFFFFF00, 0x7E7E7E7E7E7E7E7E));
+	__m256i occupied = _mm256_or_si256(_mm512_castsi512_si256(PP), _mm512_castsi512_si256(OO));
+
+	flip_l = _mm512_and_si512(mOO, _mm512_sllv_epi64(PP, shift1897));
+	flip_r = _mm512_and_si512(mOO, _mm512_srlv_epi64(PP, shift1897));
+	flip_l = _mm512_or_si512(flip_l, _mm512_and_si512(mOO, _mm512_sllv_epi64(flip_l, shift1897)));
+	flip_r = _mm512_or_si512(flip_r, _mm512_and_si512(mOO, _mm512_srlv_epi64(flip_r, shift1897)));
+	pre_l = _mm512_and_si512(mOO, _mm512_sllv_epi64(mOO, shift1897));
+	pre_r = _mm512_srlv_epi64(pre_l, shift1897);
+	shift2 = _mm512_add_epi64(shift1897, shift1897);
+	flip_l = _mm512_or_si512(flip_l, _mm512_and_si512(pre_l, _mm512_sllv_epi64(flip_l, shift2)));
+	flip_r = _mm512_or_si512(flip_r, _mm512_and_si512(pre_r, _mm512_srlv_epi64(flip_r, shift2)));
+	flip_l = _mm512_or_si512(flip_l, _mm512_and_si512(pre_l, _mm512_sllv_epi64(flip_l, shift2)));
+	flip_r = _mm512_or_si512(flip_r, _mm512_and_si512(pre_r, _mm512_srlv_epi64(flip_r, shift2)));
+	MM = _mm512_or_si512(_mm512_sllv_epi64(flip_l, shift1897), _mm512_srlv_epi64(flip_r, shift1897));
+
+	__m256i M = _mm256_or_si256(_mm512_castsi512_si256(MM), _mm512_extracti64x4_epi64(MM, 1));
+	return _mm256_andnot_si256(occupied, _mm256_or_si256(M, _mm256_shuffle_epi32(M, 0x4e)));	// mask with empties
+}
+#endif
 
 #if defined(hasSSE2) || (defined(__ARM_NEON) && !defined(DISPATCH_NEON))
 

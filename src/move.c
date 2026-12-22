@@ -201,12 +201,12 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	vBoard vboard = { *board };
 	unsigned long long moves = vboard_get_moves(vboard);
 	int x;
-#if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
+#ifdef AVX512_PREFER512
 	Move *pending = NULL;
 	foreach_bit (x, moves) {
 		move->x = x;
 		if (pending) {
-			__m512i FF = board_get_2_moves_flip(vboard.v2, x, pending->x);
+			__m512i FF = double_flip(vboard.v2, x, pending->x);
 			_mm_storel_epi64((__m128i *) &move->flipped, _mm512_castsi512_si128(FF));
 			_mm_storel_epi64((__m128i *) &pending->flipped, _mm512_extracti64x2_epi64(FF, 2));
 			pending = NULL;
