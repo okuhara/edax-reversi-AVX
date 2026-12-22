@@ -80,6 +80,40 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 	x1 = _mm_cvtsi128_si32(empties);
 	x2 = x1 & 0xFF;	// _mm_extract_epi16(empties, 0)
 	x1 >>= 16;	// _mm_extract_epi16(empties, 1)
+  #ifdef AVX512_PREFER512	// use double_flip
+	__m512i F8 = double_flip(OP, x1, x2);
+	if (!TESTZ_FLIP(_mm512_castsi512_si128(F8))) {
+		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), _mm512_castsi512_si128(F8)), alpha, x2);
+
+		if ((bestscore > alpha) && !TESTZ_FLIP(flipped = _mm512_extracti64x2_epi64(F8, 2))) {
+			score = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), flipped), alpha, x1);
+			if (score < bestscore)
+				bestscore = score;
+			nodes = 3;
+		} else	nodes = 2;
+
+	} else if (!TESTZ_FLIP(flipped = _mm512_extracti64x2_epi64(F8, 2))) {
+		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), flipped), alpha, x1);
+		nodes = 2;
+
+	} else {	// pass
+		alpha = ~alpha;	// = -alpha - 1
+		__m512i F8 = double_flip(_mm_shuffle_epi32(OP, SWAP64), x1, x2);
+		if (!TESTZ_FLIP(_mm512_castsi512_si128(F8))) {
+			bestscore = mm_solve_1(_mm_xor_si128(OP, _mm512_castsi512_si128(F8)), alpha, x2);
+
+			if ((bestscore > alpha) && !TESTZ_FLIP(flipped = _mm512_extracti64x2_epi64(F8, 2))) {
+				score = mm_solve_1(_mm_xor_si128(OP, flipped), alpha, x1);
+				if (score < bestscore)
+					bestscore = score;
+				nodes = 3;
+			} else	nodes = 2;
+
+		} else if (!TESTZ_FLIP(flipped = _mm512_extracti64x2_epi64(F8, 2))) {
+			bestscore = mm_solve_1(_mm_xor_si128(OP, flipped), alpha, x1);
+			nodes = 2;
+
+  #else
 	opponent = EXTRACT_O(OP);
 	if ((NEIGHBOUR[x1] & opponent) && !TESTZ_FLIP(flipped = mm_Flip(OP, x1))) {
 		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), reduce_vflip(flipped)), alpha, x2);
@@ -110,6 +144,7 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 		} else if (!TESTZ_FLIP(flipped = mm_Flip(_mm_shuffle_epi32(OP, SWAP64), x2))) {
 			bestscore = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped)), alpha, x1);
 			nodes = 2;
+  #endif
 
 		} else {	// gameover
 			bestscore = board_solve(_mm_cvtsi128_si64(OP), 2);
@@ -117,7 +152,6 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 		}
 		bestscore = -bestscore;
 	}
-
 	SEARCH_UPDATE_2EMPTIES_NODES(*n_nodes += nodes;)
 	SEARCH_STATS(statistics.n_solve_1 += nodes;);
 	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
