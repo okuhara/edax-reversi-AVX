@@ -203,8 +203,11 @@ void options_usage(void)
 		"  -book-reduce-index <binary/table> book reducecount: find a position from its number by binary search or a table (default).\n"
 		"  -book-reduce-walk <loss/group> book reducecount with threads: walk by loss (default) or in the order of the groups.\n"
   #ifdef __AVX2__
-		"  -use-gather                   use gather inst to accumulate eval: 0 = off, 1 = AVX gather"
-    #ifdef __AVX512VL__
+		"  -use-gather                   use gather inst to accumulate eval: 0 = off, 1"
+    #ifndef AVX512_PREFER512
+			" = AVX gather"
+    #endif
+    #if defined(__AVX512VL__)
 			", 2 = AVX512 gather"
     #endif
 			"\n"

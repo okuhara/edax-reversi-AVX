@@ -84,15 +84,9 @@ void eval_pass(Eval*);
 int accumulate_eval_cpu(int, Eval*);
 #ifdef __AVX2__
 	int accumulate_eval_gather(int, Eval*);
-  #ifdef __AVX512VL__
+#endif
+#ifdef __AVX512VL__
 	int accumulate_eval_gather512(int, Eval*);
-	// #define accumulate_eval(ply,eval)	((options.use_gather > 1) ? accumulate_eval_gather512((ply), (eval)) :\
-	//	((options.use_gather == 1) ? accumulate_eval_gather((ply), (eval)) : accumulate_eval_cpu((ply), (eval))))
-  #else
-	// #define accumulate_eval(ply,eval)	((options.use_gather >= 1) ? accumulate_eval_gather((ply), (eval)) : accumulate_eval_cpu((ply), (eval)))
-  #endif
-#else
-	// #define accumulate_eval(ply,eval)	accumulate_eval_cpu((ply), (eval))
 #endif
 
 double eval_sigma(const int, const int, const int);

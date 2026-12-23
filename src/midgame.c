@@ -215,7 +215,7 @@ DECLARE_SEARCH_EVAL_1(search_eval_1_cpu, eval_update_leaf, accumulate_eval_cpu)
 DECLARE_SEARCH_EVAL_1(search_eval_1_gather512, eval_update_leaf, accumulate_eval_gather512)
   #endif
 #endif
-#ifdef __AVX2__
+#if defined(__AVX2__) && !defined(AVX512_PREFER512)
 DECLARE_SEARCH_EVAL_1(search_eval_1_gather, eval_update_leaf, accumulate_eval_gather)
 #endif
 
@@ -277,12 +277,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 				childmoves = _mm_cvtsi128_si64(_mm256_castsi256_si128(MM));
 
 				eval_update_avx512(x0, flipped, &search->eval, &eval0);
-				if (options.use_gather > 1)
-					score = search_eval_1_gather512(search, alpha, beta, childmoves);
-				else if (options.use_gather >= 1)
-					score = search_eval_1_gather(search, alpha, beta, childmoves);
-				else
-					score = search_eval_1_cpu(search, alpha, beta, childmoves);
+				score = search_eval_1(search, alpha, beta, childmoves);
 
 				if (score > bestscore) {
 					bestscore = score;
@@ -301,15 +296,19 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 				childmoves = board_get_moves(&search->board);
 			}
   #ifdef __AVX512VL
+    #ifdef AVX512_PREFER512
+			if (options.use_gather) {
+    #else
 			if (options.use_gather > 1) {
+    #endif
 				eval_update_avx512(x, flipped, &search->eval, &eval0);
 				score = search_eval_1_gather512(search, alpha, beta, childmoves);
 			} else
   #endif
 			{
 				eval_update_leaf(x, flipped, &search->eval, &eval0);
-  #ifdef __AVX2__
-				if (options.use_gather >= 1)
+  #if defined(__AVX2__) && !defined(AVX512_PREFER512)
+				if (options.use_gather)
 					score = search_eval_1_gather(search, alpha, beta, childmoves);
 				else
   #endif

@@ -189,7 +189,7 @@ __m512i vectorcall double_flip(const __m128i OP, int pos0, int pos1)
 	__m512i	rM = _mm512_inserti64x4(_mm512_castsi256_si512(lrmask[pos0].v4[0]), lrmask[pos1].v4[0], 1);
 	__m512i lM = _mm512_inserti64x4(_mm512_castsi256_si512(lrmask[pos0].v4[1]), lrmask[pos1].v4[1], 1);
 		// right: look for player (or edge) bit with lzcnt
-  #if 0 // LZCNT probe for left, LS1B for right
+  #if 1 // LZCNT probe for left, LS1B for right
 	__m512i rO = _mm512_lzcnt_epi64(_mm512_andnot_si512(OO, rM));
 
 		// The left-side LS1B chain is independent and fills part of the LZCNT -> VPSRLVQ gap. (from neural-reversi)

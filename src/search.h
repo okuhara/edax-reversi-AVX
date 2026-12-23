@@ -226,10 +226,14 @@ int search_eval_1_cpu(Search*, int, int, unsigned long long);
 	int search_eval_1_gather(Search *, int, int, unsigned long long);
   #ifdef __AVX512VL__
 	int search_eval_1_gather512(Search *, int, int, unsigned long long);
+    #ifdef AVX512_PREFER512
+	#define search_eval_1(search,alpha,beta,moves)	((options.use_gather) ? search_eval_1_gather512((search), (alpha), (beta), (moves)) : search_eval_1_cpu((search), (alpha), (beta), (moves)))
+    #else
 	#define search_eval_1(search,alpha,beta,moves)	((options.use_gather > 1) ? search_eval_1_gather512((search), (alpha), (beta), (moves)) :\
 		((options.use_gather == 1) ? search_eval_1_gather((search), (alpha), (beta), (moves)) : search_eval_1_cpu((search), (alpha), (beta), (moves))))
+    #endif
   #else
-	#define search_eval_1(search,alpha,beta,moves)	((options.use_gather == 1) ? search_eval_1_gather((search), (alpha), (beta), (moves)) : search_eval_1_cpu((search), (alpha), (beta), (moves)))
+	#define search_eval_1(search,alpha,beta,moves)	((options.use_gather) ? search_eval_1_gather((search), (alpha), (beta), (moves)) : search_eval_1_cpu((search), (alpha), (beta), (moves)))
   #endif
 #else
 	#define search_eval_1(search,alpha,beta,moves)	search_eval_1_cpu((search), (alpha), (beta), (moves))
