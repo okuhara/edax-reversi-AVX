@@ -198,7 +198,7 @@ char* format_scientific(double v, const char *unit, char *f)
 	static const wchar_t multiple[] = L"EPTGMK mμnpfa"; // μ:U+03BC
 	static const char fmt[] = " %5.*f %lc%s";
 #else
-	static const char multiple[] = "EPTGMK mμnpfa"; // μ:B5@CP1252
+	static const char multiple[] = "EPTGMK m\xb5npfa"; // μ:B5@CP1252
 	static const char fmt[] = " %5.*f %c%s";
 #endif
 	int u, d;
@@ -998,6 +998,38 @@ char* file_add_ext(const char *base, const char *ext, char *file)
 	memcpy(file + n_base, ext, n_ext);
 	file[n_base + n_ext] = '\0';
 	return file + n_base + n_ext;
+}
+
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <share.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+FILE* fopen_wx(const char* filename) {
+	FILE *fp;
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+	// C11以降に準拠している場合は標準の "wx" を使用
+	fp = fopen(filename, "wx");
+#elif defined(_WIN32)
+	// Windows (MSVC等) 向けフォールバック
+	int fd;
+	errno_t err = _sopen_s(&fd, filename, _O_WRONLY | _O_CREAT | _O_EXCL | _O_TEXT, _SH_DENYNO, _S_IREAD | _S_IWRITE);
+	if (err != 0) return NULL;
+	fp = _fdopen(fd, "w");
+	if (!fp) _close(fd);
+#else
+	// POSIX (Linux, macOS等) 向けフォールバック
+	int fd = open(filename, O_WRONLY | O_CREAT | O_EXCL, 0666);
+	if (fd == -1)  return NULL;
+	fp = fdopen(fd, "w");
+	if (!fp) close(fd);
+#endif
+	return fp;
 }
 
 #ifdef BOOK_TEST_THREAD_MAX

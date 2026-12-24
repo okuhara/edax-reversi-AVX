@@ -1893,7 +1893,7 @@ static bool learn_progress_invalidate(const char *path)
 	bool ok;
 
 	snprintf(marker, sizeof marker, "%s.invalid", path);
-	f = fopen(marker, "wx");
+	f = fopen_wx(marker);
 	if (!f) return errno == EEXIST;
 	ok = fputs("invalid\n", f) != EOF && fflush(f) == 0;
 #ifdef _WIN32
@@ -1933,14 +1933,22 @@ static void learn_save_without_progress(LearnSaves *s, Book *book, const char *s
 static void learn_saves_store(LearnSaves *s, Book *book, const char *store)
 {
 	const int i = s->n_stored - 1;
-	LearnProgress next = {s->line[i], s->hash[i], s->games + s->n_stored, s->learned + s->n_learned,
-		book->n_nodes, book->options.level, book->options.n_empties, 0};
+	LearnProgress next;
 	LearnRecord r;
+
+	next.lines = s->line[i];
+	next.hash = s->hash[i];
+	next.games = s->games + s->n_stored;
+	next.learned = s->learned + s->n_learned;
+	next.positions = book->n_nodes;
+	next.level = book->options.level;
+	next.empties = book->options.n_empties;
+	next.book = 0;
 
 	r.saved = s->saved;
 	r.next = next;
 	r.has_next = true;
-	r.next_links = -1;;
+	r.next_links = -1;
 	r.old = false;
 	r.file = NULL;
 

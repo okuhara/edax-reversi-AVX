@@ -3460,7 +3460,8 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long sta
 {
 	Position *pool = loaded->pool, p;
 	PositionArray *a;
-	unsigned int i, j, k, used = 0;
+	unsigned int i, used = 0;
+	int j, k;
 
 	for (a = loaded->array; a < loaded->array + loaded->n; ++a) {
 		position_array_free(a);
@@ -5740,7 +5741,7 @@ static void* book_expand_worker_ordered(void *v)
 	ExpandWorker *w = (ExpandWorker*) v;
 	ExpandShared *s = w->shared;
 	Book *book = s->book;
-	Position *p;
+	const Position *p;
 
 	lock(&s->lock);
 	for (;;) {

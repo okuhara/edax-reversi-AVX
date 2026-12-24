@@ -1019,10 +1019,12 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 			hash_store(&search->hash_table, &search->board, hash_code, &hash_data);
 			hash_store(&search->pv_table, &search->board, hash_code, &hash_data);
 
-			// lacal hash (main thread only)
+			// local hash (main thread only)
 			if (search->eval.n_empties <= depth && depth <= DEPTH_TO_USE_LOCAL_HASH && depth > DEPTH_TO_SHALLOW_SEARCH) {
 				Hash *localhash = search->thread_hash + (hash_code & ((1u << THREAD_LOCAL_HASH_SIZE) - 1));
-				vhash_get_or_reset_local(localhash, *(vBoard *)&search->board);
+				vBoard hashboard;
+				hashboard.bb = search->board;
+				vhash_get_or_reset_local(localhash, hashboard);
 				hash_update_local(localhash, alpha, beta, node.bestscore, node.bestmove);
 			}
 

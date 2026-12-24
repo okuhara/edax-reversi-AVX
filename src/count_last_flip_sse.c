@@ -762,7 +762,7 @@ int vectorcall mm_solve_1(__m128i OP, const int alpha, const int pos)
 #else
 
 // COUNT_LAST_FLIP_SSE - reasonably fast on all platforms
-int vectorcall mm_solve_exact_1(__m128i OP, const int pos)
+int vectorcall mm_solve_exact_1(__m128i OP, int pos)
 {
 	unsigned short op_flip;	// better than uint_fast16_t on MSVC 2022 (4.5.5)
 	int score, p_flips, o_flips;

@@ -182,7 +182,7 @@ extern unsigned char edge_stability[256 * 256];
 	extern int solve_1(const unsigned long long player, const int alpha, const int x);
 	#define mm_solve_1(OP,alpha,pos)	solve_1(EXTRACT_P(OP), (alpha), (pos))
   #else // SIMULLASTFLIP
-	extern int solve_exact_1(const unsigned long long player, const int x);
+	extern int solve_exact_1(const unsigned long long player, int x);
 	#define solve_1(P,alpha,pos)	solve_exact_1((P), (pos))
 	#define mm_solve_1(OP,alpha,pos)	solve_exact_1(EXTRACT_P(OP), (pos))
   #endif

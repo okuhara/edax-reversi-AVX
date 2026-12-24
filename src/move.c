@@ -201,8 +201,9 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	vBoard vboard;
 	unsigned long long moves;
 	int x;
+#ifdef AVX512_PREFER512
 	Move *pending = NULL;
-
+#endif
 	vboard.bb = *board;
 	moves = vboard_get_moves(vboard);
 	foreach_bit (x, moves) {

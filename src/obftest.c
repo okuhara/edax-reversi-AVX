@@ -100,7 +100,7 @@ static FILE* obf_output_open(const char *file, char **tmp)
 	if (*tmp == NULL) return NULL;
 	for (i = 0; i < 100; ++i) {
 		sprintf(*tmp, "%s.tmp.%d", file, i);
-		f = fopen(*tmp, "wx");
+		f = fopen_wx(*tmp);
 		if (f) return f;
 		if (errno != EEXIST) break;
 	}

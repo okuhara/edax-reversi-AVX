@@ -585,7 +585,7 @@ int last_flip(int pos, unsigned long long P)
  * @param pos Last empty square to play.
  * @return The final score, as a disc difference.
  */
-int solve_exact_1(const unsigned long long P, const int pos)
+int solve_exact_1(const unsigned long long P, int pos)
 {
 	unsigned long long PM;
 	unsigned short op_flip;

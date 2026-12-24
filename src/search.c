@@ -1126,7 +1126,7 @@ bool search_continue(Search *search)
 		// (root_continue() in root.cpp has measured the iteration)
 		if (search->stop != RUNNING) return false;
 		e = search_time(search) - search->time.start;
-		last = search->time.last_iter, prev = search->time.prev_iter;
+		last = search->time.last_iter; prev = search->time.prev_iter;
 		r = (prev > 0) ? MIN(MAX((double) last / prev, 2.0), 6.0) : 4.0;
 		next = last * r;
 		return e <= search->time.target && e + options.time_ext_h * next <= (double) search->time.target;

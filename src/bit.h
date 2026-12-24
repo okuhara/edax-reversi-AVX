@@ -17,6 +17,10 @@
 #include <limits.h>
 #include <stdbool.h>
 
+#if defined(_MSC_VER) && _MSC_VER < 1900 && !defined(__cplusplus)
+	#define	inline	__inline
+#endif
+
 // bit_intrinsics: CPU dependent bit operation intrinsics.
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64)
@@ -456,12 +460,12 @@ typedef union {
 		// better code but requires lvalue
 	// #define	_mm_cvtsi64_si128(x)	_mm_loadl_epi64((__m128i *) &(x))
 
-  #ifdef __AVX2__
+  #if defined(__SSE_4_1__) || defined(__AVX2__)
 	static inline unsigned long long _mm_cvtsi128_si64(__m128i x) {
 		return ((unsigned long long) (unsigned int) _mm_extract_epi32(x, 1) << 32)
 			| (unsigned int) _mm_cvtsi128_si32(x);
 	}
-  #elif defined(hasSSE2) || defined(USE_MSVC_X86)
+  #else
 	static inline unsigned long long _mm_cvtsi128_si64(__m128i x) {
 		return ((unsigned long long) (unsigned int) _mm_cvtsi128_si32(_mm_shuffle_epi32(x, 0xb1)) << 32)
 			| (unsigned int) _mm_cvtsi128_si32(x);

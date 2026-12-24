@@ -19,10 +19,23 @@
 #include <time.h>
 
 #if defined(_MSC_VER) && _MSC_VER < 1900
+  #if !defined(inline) && !defined(__cplusplus)
 	#define	inline	__inline
+  #endif
 	#define __func__ __FUNCTION__
-	#define snprintf _snprintf
+	#include <stdarg.h>
+	static __inline int snprintf(char *buffer, size_t size, const char *format, ...) {
+		int count = -1;
+		va_list args;
+		va_start(args, format);
+		if (size) count = _vsnprintf(buffer, size, format, args);
+		if (count == -1) count = _vscprintf(format, args);
+		else buffer[size - 1] = '\0';
+		va_end(args);
+		return count;
+	}
 #endif
+
 #if defined(_MSC_VER) && _MSC_VER < 1800
 	#define strtoll  _strtoi64
 	#define strtoull _strtoui64
@@ -90,6 +103,7 @@ char* parse_skip_word(const char*);
 void path_get_dir(const char*, char*);
 char* file_add_ext(const char*, const char*, char*);
 bool is_stdin_keyboard(void);
+FILE* fopen_wx(const char*);
 
 /**
  * @brief strict random
