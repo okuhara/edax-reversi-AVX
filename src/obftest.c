@@ -93,11 +93,14 @@ static void obf_write(OBF *obf, FILE *f)
  */
 static FILE* obf_output_open(const char *file, char **tmp)
 {
+	int i;
+	FILE *f;
+
 	*tmp = (char*) malloc(strlen(file) + 16);
 	if (*tmp == NULL) return NULL;
-	for (int i = 0; i < 100; ++i) {
+	for (i = 0; i < 100; ++i) {
 		sprintf(*tmp, "%s.tmp.%d", file, i);
-		FILE *f = fopen(*tmp, "wx");
+		f = fopen(*tmp, "wx");
 		if (f) return f;
 		if (errno != EEXIST) break;
 	}
@@ -120,11 +123,13 @@ static FILE* obf_output_open(const char *file, char **tmp)
  */
 static bool obf_output_close(FILE *f, const char *file, char *tmp, FILE *in)
 {
-	bool read = !ferror(in) && feof(in);
+	bool read, written, closed, ok;
+
+	read = !ferror(in) && feof(in);
 	if (fclose(in) != 0) read = false;
-	const bool written = !ferror(f);
-	const bool closed = fclose(f) == 0;
-	const bool ok = closed && read && written && file_replace(tmp, file);
+	written = !ferror(f);
+	closed = fclose(f) == 0;
+	ok = closed && read && written && file_replace(tmp, file);
 	if (!ok) {
 		if (!read) error("cannot read the whole input: %s is not written\n", file);
 		else if (!written || !closed) error("cannot write %s\n", file);
@@ -379,7 +384,7 @@ bool obf_test(Search *search, const char *obf_file, const char *wrong_file)
 	int n = 0, n_bad_score = 0, n_bad_move = 0;
 	double score_error = 0.0, move_error = 0.0;
 	int i, ok;
-	bool print_summary = false;
+	bool print_summary = false, read_ok, close_ok;
 
 	// add observers
 //	search_cleanup(search);
@@ -460,9 +465,9 @@ bool obf_test(Search *search, const char *obf_file, const char *wrong_file)
 	options.width += 4;
 
 	if (w) return obf_output_close(w, wrong_file, w_tmp, f);
-	const bool read_ok = !ferror(f) && feof(f);
-	const bool close_ok = fclose(f) == 0;
-	if (!read_ok || !close_ok) error("obf_test: cannot read the whole input %s\n", obf_file);
+	read_ok = !ferror(f) && feof(f);
+	close_ok = fclose(f) == 0;
+	if (!(read_ok && close_ok)) error("obf_test: cannot read the whole input %s\n", obf_file);
 	return read_ok && close_ok;
 }
 

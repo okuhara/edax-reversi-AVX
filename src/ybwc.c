@@ -295,7 +295,8 @@ void node_update(Node* node, Move *move)
 int node_move_rank(const Node *node, const Move *move)
 {
 	int rank = 1;
-	for (const Move *m = node->first; m && m != move; m = m->next) ++rank;
+	const Move *m;
+	for (m = node->first; m && m != move; m = m->next) ++rank;
 	return rank;
 }
 

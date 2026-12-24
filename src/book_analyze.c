@@ -2564,6 +2564,7 @@ static bool ba_move_umi(BaWork *w, const int player, BaMove *m)
 {
 	const unsigned long long cond = ba_cond_umi(w->prm);
 	int r;
+	bool cache_result;
 
 	if (ba_cache_get_umi(m->idx, !player, cond, m)) return true;
 	w->keep_depth = ba_umi_keep_depth;
@@ -2589,7 +2590,7 @@ static bool ba_move_umi(BaWork *w, const int player, BaMove *m)
 		else ba_umi_keep(w, player);
 		m->umi_exact = exact;
 	}
-	const bool cache_result = m->umi_state != 2 || w->too_large;
+	cache_result = m->umi_state != 2 || w->too_large;
 	ba_umi_free(w);
 	if (cache_result) ba_cache_put_umi(m->idx, !player, cond, m->umi[BLACK], m->umi[WHITE], m->umi_state, m->umi_exact);
 	return true;

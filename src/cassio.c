@@ -89,6 +89,7 @@ static void engine_get_input(Engine *engine)
 	Event *event = &engine->event;
 	char *buffer_with_garbage;
 	char *buffer = NULL;
+	bool busy;
 
 	buffer_with_garbage = string_read_line(stdin);
 	if (log_is_open(&engine_log)) {
@@ -114,7 +115,7 @@ static void engine_get_input(Engine *engine)
 			free(buffer); // (not queued: up to v4.5.5-nikque.15 it was not freed)
 			lock(&event->lock);
 			event_clear_messages(event);
-			const bool busy = event->busy;
+			busy = event->busy;
 			if (busy) {
 				ybwc_store(&engine->stop_pending, true);
 				engine_stop(engine->search);

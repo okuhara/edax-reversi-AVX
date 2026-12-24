@@ -18,6 +18,16 @@
 #include <string.h>
 #include <time.h>
 
+#if defined(_MSC_VER) && _MSC_VER < 1900
+	#define	inline	__inline
+	#define __func__ __FUNCTION__
+	#define snprintf _snprintf
+#endif
+#if defined(_MSC_VER) && _MSC_VER < 1800
+	#define strtoll  _strtoi64
+	#define strtoull _strtoui64
+#endif
+
 struct Board;
 struct Move;
 struct Line;

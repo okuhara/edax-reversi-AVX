@@ -335,11 +335,11 @@ void estimate_games(const Board *board, const long long n, const bool count_pass
 		}
 
 		// Each trial contributes one sample to the total and its variance.
-		const double delta = trial_total - total_mean;
-		total_mean += delta / j;
-		total_squared_deviations += delta * (trial_total - total_mean);
-
 		{
+			const double delta = trial_total - total_mean;
+			total_mean += delta / j;
+			total_squared_deviations += delta * (trial_total - total_mean);
+
 			em[i] += x[i - 1]; es[i] += x[i - 1] * x[i - 1];
 			EM += x[i - 1]; ES += x[i - 1] * x[i - 1];
 			en[i]++;

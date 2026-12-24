@@ -882,8 +882,7 @@ void ui_loop_edax(UI *ui)
 					parse_word(book_param, book_file, FILENAME_MAX);
 					// (the current book is kept when the file cannot be loaded). The result is always written, also
 					// with -q: a user interface waits for this line
-					const bool loaded = play_book_load(play, book_file);
-					printf("@load ok=%d file=%s\n", loaded ? 1 : 0, book_file);
+					printf("@load ok=%d file=%s\n", play_book_load(play, book_file) ? 1 : 0, book_file);
 					fflush(stdout);
 
 				// save an opening book (binary format) to the disc

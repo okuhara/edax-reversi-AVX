@@ -99,8 +99,12 @@ void hash_init(HashTable *hash_table, const unsigned long long size)
 void hash_wipe(Hash *pHash, unsigned int n_hash)
 {
 	unsigned int i = 0;
+  #ifdef __AVX__
+	__m256i d0, d1, d2;
+  #elif defined(hasSSE2) || defined(USE_MSVC_X86)
+	__m128i d0, d1, d2;
+  #endif
 	assert(pHash != NULL);
-
   #if defined(hasSSE2) || defined(USE_MSVC_X86)
 	if (hasSSE2 && (sizeof(Hash) == 24) && (((size_t) pHash & 0x1f) == 0) && (n_hash > 7)) {
 		for (; i < 4; ++i, ++pHash) {
@@ -108,9 +112,9 @@ void hash_wipe(Hash *pHash, unsigned int n_hash)
 			pHash->data = HASH_DATA_INIT;
 		}
     #ifdef __AVX__
-		__m256i d0 = _mm256_load_si256((__m256i *)(pHash - 4));
-		__m256i d1 = _mm256_load_si256((__m256i *)(pHash - 4) + 1);
-		__m256i d2 = _mm256_load_si256((__m256i *)(pHash - 4) + 2);
+		d0 = _mm256_load_si256((__m256i *)(pHash - 4));
+		d1 = _mm256_load_si256((__m256i *)(pHash - 4) + 1);
+		d2 = _mm256_load_si256((__m256i *)(pHash - 4) + 2);
 		for (i = 4; i < n_hash - 3; i += 4, pHash += 4) {
 			_mm256_stream_si256((__m256i *) pHash, d0);
 			_mm256_stream_si256((__m256i *) pHash + 1, d1);
@@ -118,9 +122,9 @@ void hash_wipe(Hash *pHash, unsigned int n_hash)
 		}
 		MSC_VZEROUPPER;
     #else
-		__m128i d0 = _mm_load_si128((__m128i *)(pHash - 4));
-		__m128i d1 = _mm_load_si128((__m128i *)(pHash - 4) + 1);
-		__m128i d2 = _mm_load_si128((__m128i *)(pHash - 4) + 2);
+		d0 = _mm_load_si128((__m128i *)(pHash - 4));
+		d1 = _mm_load_si128((__m128i *)(pHash - 4) + 1);
+		d2 = _mm_load_si128((__m128i *)(pHash - 4) + 2);
 		for (i = 4; i < n_hash - 1; i += 2, pHash += 2) {
 			_mm_stream_si128((__m128i *) pHash, d0);
 			_mm_stream_si128((__m128i *) pHash + 1, d1);

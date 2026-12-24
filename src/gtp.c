@@ -282,9 +282,10 @@ void ui_loop_gtp(UI *ui)
 		} else if (strcmp(cmd, "time_settings") == 0) {
 			char *s;
 			int t_main = main_time, t_byo_yomi = byo_yomi_time, n_byo_yomi = byo_yomi_stone; // (a missing number keeps its value)
+			bool range_error;
 			errno = 0;
 			s = parse_int(param, &t_main);
-			bool range_error = errno == ERANGE;
+			range_error = errno == ERANGE;
 			errno = 0;
 			s = parse_int(s, &t_byo_yomi);
 			range_error |= errno == ERANGE;

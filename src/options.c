@@ -332,10 +332,13 @@ static void option_pc_slope(const char *option, const char *value)
 {
 	double a = 1.0;
 	int limit = 12, low = 0, used = 0;
+	bool ok;
+	const char *p;
+
 	if (value && strcmp(value, "on") == 0) value = "1.3,12"; // (the search of Heath)
 	if (value && strcmp(value, "off") == 0) value = "1";
-	bool ok = value && sscanf(value, "%lf%n", &a, &used) == 1;
-	const char *p = ok ? value + used : "";
+	ok = value && sscanf(value, "%lf%n", &a, &used) == 1;
+	p = ok ? value + used : "";
 	if (ok && *p == ',') {
 		ok = sscanf(p, ",%d%n", &limit, &used) == 1;
 		if (ok) p += used;
@@ -359,10 +362,11 @@ static void option_pc_slope(const char *option, const char *value)
  */
 static void option_pc_end(const char *option, const char *value, double table[61])
 {
-	int e[61], n = 0, used = 0;
+	int e[61], n = 0, used = 0, i, k;
 	double f[61], x;
 	char end;
 	const char *p = value;
+	bool ok;
 
 	if (p && sscanf(p, "%lf%c", &x, &end) == 1) {
 		e[n] = 0; f[n++] = x;
@@ -377,13 +381,13 @@ static void option_pc_end(const char *option, const char *value, double table[61
 		}
 		if (n && *p) n = 0;
 	}
-	bool ok = (n > 0);
-	for (int i = 0; i < n; ++i) if (!(f[i] >= 0.1 && f[i] <= 10.0)) ok = false;
+	ok = (n > 0);
+	for (i = 0; i < n; ++i) if (!(f[i] >= 0.1 && f[i] <= 10.0)) ok = false;
 	if (!ok) {
 		warn("option %s needs a factor, or empties:factor,... (factors 0.1 to 10, increasing empties); ignored\n", option);
 		return;
 	}
-	for (int i = 0, k = 0; i <= 60; ++i) {
+	for (i = 0, k = 0; i <= 60; ++i) {
 		while (k + 1 < n && e[k + 1] <= i) ++k;
 		if (i <= e[0]) table[i] = f[0];
 		else if (k + 1 >= n) table[i] = f[n - 1];
@@ -489,10 +493,11 @@ int options_read(const char *option, const char *value, bool reading_defaults)
 		else if (strcmp(option, "pc-mob") == 0) {
 			double m[9];
 			char end;
+			int n, i;
 			if (value && strcmp(value, "on") == 0) value = "2.219,-0.184,-0.350,0,0,0,0,0,0"; // (the search of Heath)
 			if (value && strcmp(value, "off") == 0) value = "0,0,0";
-			const int n = value ? sscanf(value, "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf%c", m, m + 1, m + 2, m + 3, m + 4, m + 5, m + 6, m + 7, m + 8, &end) : 0;
-			if (n == 3 || n == 9) for (int i = 0; i < 9; ++i) options.pc_mob[i / 3][i % 3] = m[n == 3 ? i % 3 : i];
+			n = value ? sscanf(value, "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf%c", m, m + 1, m + 2, m + 3, m + 4, m + 5, m + 6, m + 7, m + 8, &end) : 0;
+			if (n == 3 || n == 9) for (i = 0; i < 9; ++i) options.pc_mob[i / 3][i % 3] = m[n == 3 ? i % 3 : i];
 			else warn("option %s needs a,b,c or three times a,b,c\n", option);
 		}
 		else if (strcmp(option, "lmr") == 0) options.lmr = option_int(option, value, options.lmr);
@@ -705,8 +710,9 @@ void options_bound(void)
 	// G2 (11/24): measured with -pc-slope 1.3,12 -pc-end 0.85 together; with a slope, an unset pc-end is 0.85
 	if (options.pc_slope > 1.0) {
 		bool set = false;
-		for (int e = 0; e <= 60; ++e) if (options.pc_end[e] > 0.0) set = true;
-		if (!set) for (int e = 0; e <= 60; ++e) options.pc_end[e] = 0.85;
+		int e;
+		for (e = 0; e <= 60; ++e) if (options.pc_end[e] > 0.0) set = true;
+		if (!set) for (e = 0; e <= 60; ++e) options.pc_end[e] = 0.85;
 	}
 
 	if (options.hash_table_auto) options.hash_table_size = hash_table_size_auto(options.n_task);

@@ -198,33 +198,31 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 {
 	Move *previous = movelist->move;
 	Move *move = movelist->move + 1;
-	vBoard vboard = { *board };
-	unsigned long long moves = vboard_get_moves(vboard);
+	vBoard vboard;
+	unsigned long long moves;
 	int x;
-#ifdef AVX512_PREFER512
 	Move *pending = NULL;
+
+	vboard.bb = *board;
+	moves = vboard_get_moves(vboard);
 	foreach_bit (x, moves) {
 		move->x = x;
+#ifdef AVX512_PREFER512
 		if (pending) {
 			__m512i FF = double_flip(vboard.v2, x, pending->x);
 			_mm_storel_epi64((__m128i *) &move->flipped, _mm512_castsi512_si128(FF));
 			_mm_storel_epi64((__m128i *) &pending->flipped, _mm512_extracti64x2_epi64(FF, 2));
 			pending = NULL;
 		} else pending = move;
-		move->cost = 0;
-		previous = previous->next = move;
-		++move;
-	}
-	if (pending) pending->flipped = vboard_flip(vboard, pending->x);
-
 #else
-	foreach_bit (x, moves) {
-		move->x = x;
 		move->flipped = vboard_flip(vboard, x);
+#endif
 		move->cost = 0;
 		previous = previous->next = move;
 		++move;
 	}
+#ifdef AVX512_PREFER512
+	if (pending) pending->flipped = vboard_flip(vboard, pending->x);
 #endif
 	previous->next = NULL;
 	movelist->n_moves = move - movelist->move - 1;

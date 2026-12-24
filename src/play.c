@@ -1877,8 +1877,10 @@ static bool learn_progress_write(const char *path, const LearnRecord *r, const c
 static bool learn_progress_blocked(const char *path)
 {
 	char marker[FILENAME_MAX + 16];
+	FILE *f;
+
 	snprintf(marker, sizeof marker, "%s.invalid", path);
-	FILE *f = fopen(marker, "r");
+	f = fopen(marker, "r");
 	if (!f) return errno != ENOENT;
 	fclose(f);
 	return true;
@@ -1887,10 +1889,13 @@ static bool learn_progress_blocked(const char *path)
 static bool learn_progress_invalidate(const char *path)
 {
 	char marker[FILENAME_MAX + 16];
+	FILE *f;
+	bool ok;
+
 	snprintf(marker, sizeof marker, "%s.invalid", path);
-	FILE *f = fopen(marker, "wx");
+	f = fopen(marker, "wx");
 	if (!f) return errno == EEXIST;
-	bool ok = fputs("invalid\n", f) != EOF && fflush(f) == 0;
+	ok = fputs("invalid\n", f) != EOF && fflush(f) == 0;
 #ifdef _WIN32
 	if (ok && _commit(_fileno(f)) != 0) ok = false;
 #else
@@ -1930,7 +1935,14 @@ static void learn_saves_store(LearnSaves *s, Book *book, const char *store)
 	const int i = s->n_stored - 1;
 	LearnProgress next = {s->line[i], s->hash[i], s->games + s->n_stored, s->learned + s->n_learned,
 		book->n_nodes, book->options.level, book->options.n_empties, 0};
-	LearnRecord r = {s->saved, next, true, -1, false, NULL};
+	LearnRecord r;
+
+	r.saved = s->saved;
+	r.next = next;
+	r.has_next = true;
+	r.next_links = -1;;
+	r.old = false;
+	r.file = NULL;
 
 	if (book->failed) { // which games are complete in the book is not known
 		learn_save_without_progress(s, book, store);

@@ -298,11 +298,12 @@ bool game_get_board(const Game *game, const int ply, Board *board)
 
 bool game_get_board_at_empties(const Game *game, int n_empties, Board *board, int *player)
 {
+	int i;
 	const int ply = board_count_empties(&game->initial_board) - n_empties;
 	if (ply < 0 || ply > 60) return false;
 	*board = game->initial_board;
 	*player = game->player;
-	for (int i = 0; i < ply; ++i) {
+	for (i = 0; i < ply; ++i) {
 		const bool passed = board_is_pass(board);
 		if (!game_update_board(board, game->move[i])) return false;
 		if (!passed) *player = !*player;
@@ -637,8 +638,9 @@ bool game_import_text_checked(Game *game, FILE *f)
 
 static void game_skip_utf8_bom(FILE *f)
 {
+	int first;
 	if (ftell(f) != 0) return;
-	const int first = fgetc(f);
+	first = fgetc(f);
 	if (first != 0xef) {
 		if (first != EOF) ungetc(first, f);
 		return;
@@ -648,13 +650,15 @@ static void game_skip_utf8_bom(FILE *f)
 
 int game_import_text_status(Game *game, FILE *f)
 {
+	char *line;
+	bool valid;
 	game_skip_utf8_bom(f);
-	char *line = string_read_line(f);
+	line = string_read_line(f);
 	if (!line) {
 		game_init(game);
 		return ferror(f) ? GAME_IMPORT_INCOMPLETE : GAME_IMPORT_NONE;
 	}
-	const bool valid = text_to_game_checked(line, game);
+	valid = text_to_game_checked(line, game);
 	free(line);
 	if (ferror(f)) return GAME_IMPORT_INCOMPLETE;
 	if (!valid) warn("invalid game in text file\n");

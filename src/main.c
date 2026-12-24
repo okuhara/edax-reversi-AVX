@@ -100,7 +100,7 @@ int main(int argc, char **argv)
 	UI *ui;
 	Search search;
 	Base base;
-	bool ui_freed = true, inifile_read;
+	bool ui_freed = true, inifile_read, count_pass = true, solve_failed;
 	int i, r, level = 0, size = 8;
 	char config_file[FILENAME_MAX + 1];
 	char *problem_file = NULL;
@@ -108,7 +108,6 @@ int main(int argc, char **argv)
 	char *count_type = NULL;
 	char *base_in = NULL;
 	char *base_out = NULL;
-	bool count_pass = true;
 	int n_bench = 0;
 
 	// options.n_task default to system cpu number
@@ -165,7 +164,7 @@ int main(int argc, char **argv)
 	eval_open(options.eval_file);
 	search_global_init();
 
-	bool solve_failed = false;
+	solve_failed = false;
 	// solver & tester
 	if (problem_file || wthor_file || n_bench) {
 		search_init(&search);

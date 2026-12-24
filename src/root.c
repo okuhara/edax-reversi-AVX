@@ -406,8 +406,8 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 			// other moves : try to refute the first/best one
 			while ((move = node_next_move(&node))) {
 				const int shared_alpha = ybwc_load(&node.alpha);
-				if (shared_alpha >= node.beta) break;
 				const int alpha = depth > search->options.multipv_depth ? shared_alpha : SCORE_MIN;
+				if (shared_alpha >= node.beta) break;
 
 				assert(board_check_move(&search->board, move));
 				if (depth > search->options.multipv_depth && node_split(&node, move)) {
@@ -674,8 +674,9 @@ static bool get_last_level(Search *search, int *depth, int *selectivity)
  */
 static void lazy_stop(Search *search)
 {
-	for (int i = 0; i < search->n_lazy; ++i) search_set_state(search->lazy[i]->search, STOP_PARALLEL_SEARCH);
-	for (int i = 0; i < search->n_lazy; ++i) while (ybwc_load_acquire(&search->lazy[i]->run)) cpu_pause();
+	int i;
+	for (i = 0; i < search->n_lazy; ++i) search_set_state(search->lazy[i]->search, STOP_PARALLEL_SEARCH);
+	for (i = 0; i < search->n_lazy; ++i) while (ybwc_load_acquire(&search->lazy[i]->run)) cpu_pause();
 	search->n_lazy = 0;
 }
 
@@ -741,15 +742,18 @@ static int lazy_selective_helpers(const Search *search, const int n_helpers)
  */
 static void lazy_start(Search *search, const int depth, const bool selective, const int n_helpers)
 {
+	int i;
+	Task *task;
+
 	lazy_stop(search);
 	if (n_helpers <= 0 || depth < options.lazy_min || !search->allow_node_splitting) return;
 	if (selective && search->selectivity >= search->options.selectivity) return;
-	for (int i = 0; i < n_helpers && search->n_lazy < MAX_THREADS; ++i) {
+	for (i = 0; i < n_helpers && search->n_lazy < MAX_THREADS; ++i) {
 		const int step = 1 + (i & 1);
 		const int d = selective ? depth : depth + 2 * step;
 		if (!selective && d >= search->eval.n_empties) break;
 		if (selective && search->selectivity + step > search->options.selectivity) break;
-		Task *task = task_stack_get_idle_task(search->tasks);
+		task = task_stack_get_idle_task(search->tasks);
 		if (task == NULL) break;
 		task->node = NULL;
 		task->move = NULL;
@@ -803,7 +807,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	MoveList *movelist = &search->movelist;
 	Move *bestmove, *move;
 	HashData hash_data;
-	int score, end, start;
+	int score, end, start, n_helpers;
 	long long t;
 	bool has_time;
 	int old_depth, old_selectivity, tmp_selectivity;
@@ -945,7 +949,7 @@ void iterative_deepening(Search *search, int alpha, int beta)
 		return;
 	}
 
-	const int n_helpers = lazy_helpers(search); // (the time of the move is set: one choice for all the iterations)
+	n_helpers = lazy_helpers(search); // (the time of the move is set: one choice for all the iterations)
 
 	// midgame : iterative depth
 	for (search->depth = start; search->depth < end; search->depth += 2) {
@@ -1010,6 +1014,8 @@ void* search_run(void *v)
 {
 	Search *search = (Search*) v;
 	Move *move;
+	bool hurry, per_move;
+	long long time_set, time_max, time_left;
 
 	// The state is set under the lock of the search, then *stop_pending is read: a stop asked by another thread
 	// (search_stop_all(), under the same lock) either comes after this line and stays, or came before it, and then
@@ -1021,9 +1027,9 @@ void* search_run(void *v)
 		return NULL;
 	}
 	search->pv_dev[0] = 0;
-	const bool hurry = (search->stop_pending && ybwc_load(search->stop_pending));
-	const bool per_move = search->options.time_per_move;
-	const long long time_set = search->options.time, time_max = search->options.time_max, time_left = search->options.time_left;
+	hurry = (search->stop_pending && ybwc_load(search->stop_pending));
+	per_move = search->options.time_per_move;
+	time_set = search->options.time; time_max = search->options.time_max; time_left = search->options.time_left;
 	if (hurry) search_set_move_time(search, 0);
 
 	//initialisations

@@ -400,12 +400,13 @@ static double probcut_factor(const Search *search, const int depth, const int n_
 {
 	const int empties = search->eval.n_empties;
 	double f = options.pc_r;
+	const double *mob;
 	if (depth >= empties && options.pc_end[empties] > 0.0) f *= options.pc_end[empties];
 	if (with_dev && options.pc_dev_k > 0.0) {
 		const int d = search->pv_dev[search->height];
 		if (d > options.pc_dev_d0) f *= MAX(options.pc_dev_fmin, 1.0 - options.pc_dev_k * (d - options.pc_dev_d0));
 	}
-	const double *const mob = options.pc_mob[empties <= 34 ? 0 : empties <= 46 ? 1 : 2];
+	mob = options.pc_mob[empties <= 34 ? 0 : empties <= 46 ? 1 : 2];
 	if (mob[0] != 0.0 || mob[1] != 0.0 || mob[2] != 0.0) {
 		const int n_opp = bit_count(get_moves(search->board.opponent, search->board.player));
 		const double m = mob[0] + mob[1] * log((double) MAX(1, n_moves)) + mob[2] * log((double) MAX(1, n_opp));
@@ -444,7 +445,8 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 		const double t = options.probcut_model ? probcut_refit_t[search->selectivity] : selectivity_table[search->selectivity].t;
 		const int saved_selectivity = search->selectivity;
 		const NodeType node_type = search->node_type[search->height];
-
+		bool sloped;
+		double ft, sigma;
 		PROBCUT_STATS(++statistics.n_probcut_try);
 
 		// compute reduced depth & associated error
@@ -452,17 +454,17 @@ static bool search_probcut(Search *search, const int alpha, const int depth, con
 		if (probcut_depth == 0) probcut_depth = depth - 2;
 		if (probcut_depth < 2 || probcut_depth > depth - 2) return false; // (a probe as deep as the search, or shallower than 2, is no probe; none with the default probcut-d)
 		assert(probcut_depth > 1 && probcut_depth <= depth - 2 && (probcut_depth & 1) == (depth & 1));
-		const bool sloped = options.pc_slope > 1.0 && depth >= search->eval.n_empties && search->eval.n_empties >= options.pc_slope_min;
-		const double ft = probcut_factor(search, depth, n_moves, true) * t; // (search-b: t with the default options)
-		const double sigma = options.probcut_model ? probcut_sigma(search->eval.n_empties, depth, probcut_depth)
+		sloped = options.pc_slope > 1.0 && depth >= search->eval.n_empties && search->eval.n_empties >= options.pc_slope_min;
+		ft = probcut_factor(search, depth, n_moves, true) * t; // (search-b: t with the default options)
+		sigma = options.probcut_model ? probcut_sigma(search->eval.n_empties, depth, probcut_depth)
 			: eval_sigma(search->eval.n_empties, depth, probcut_depth);
 		probcut_error = ft * sigma + RCD;
 
 		/* search-b: how often the moves off the principal variation change the (whole discs) margin */
-		PROBCUT_STATS(const int d = MIN(15, search->pv_dev[search->height]);)
+		PROBCUT_STATS({ const int d = MIN(15, search->pv_dev[search->height]);)
 		PROBCUT_STATS(const int without = (probcut_factor(search, depth, n_moves, false) * t) * sigma + RCD;)
 		PROBCUT_STATS(++statistics.n_probcut_dev_try[d];)
-		PROBCUT_STATS(if (without != probcut_error) ++statistics.n_probcut_dev_changed[d];)
+		PROBCUT_STATS(if (without != probcut_error) ++statistics.n_probcut_dev_changed[d]; })
 
 		// compute evaluation error (i.e. error at depth 0) averaged for both depths
 		eval_score = search_eval_0(search);
@@ -735,12 +737,12 @@ int PVS_shallow(Search *search, int alpha, int beta, int depth)
  */
 int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 {
-	int score;
+	int score, r;
 	unsigned long long hash_code;
 	// const int beta = alpha + 1;
 	HashStoreData hash_data;
 	MoveList movelist;
-	Move *move;
+	Move *move, *first_move;
 	Node node;
 	Eval eval0;
 	vBoard board0;
@@ -821,12 +823,12 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 		// loop over all moves
 		board0.bb = search->board;
 		eval0 = search->eval;
-		Move *const first_move = node_first_move(&node, &movelist);
+		first_move = node_first_move(&node, &movelist);
 		for (move = first_move; move; move = node_next_move(&node)) {
 			if (!node_split(&node, move)) {
 				search_update_midgame(search, move);
 				if (move != first_move) ++search->pv_dev[search->height];
-				const int r = options.lmr ? lmr_reduction(search, depth, node_move_rank(&node, move), move->x == hash_data.data.rec.move[0]) : 0;
+				r = options.lmr ? lmr_reduction(search, depth, node_move_rank(&node, move), move->x == hash_data.data.rec.move[0]) : 0;
 				if (r) {
 					move->score = -NWS_midgame(search, ~alpha, depth - 1 - r, &node);
 					if (move->score > alpha && !search->stop) move->score = -NWS_midgame(search, ~alpha, depth - 1, &node);
@@ -983,9 +985,10 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 			while ((move = node_next_move(&node))) {
 				if (!node_split(&node, move)) {
 					const int alpha = ybwc_load(&node.alpha);
+					int off;
 					if (alpha >= node.beta) break;
 					search_update_midgame(search, move);
-					const int off = (search->height > 1 || options.pc_dev_root); // (height 1: the root of a lazy helper)
+					off = (search->height > 1 || options.pc_dev_root); // (height 1: the root of a lazy helper)
 					search->pv_dev[search->height] += off;
 					move->score = -NWS_midgame(search, -alpha - 1, depth - 1, &node);
 					if ((search_get_state(search) == RUNNING) && alpha < move->score && move->score < beta) {
@@ -1019,8 +1022,7 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 			// lacal hash (main thread only)
 			if (search->eval.n_empties <= depth && depth <= DEPTH_TO_USE_LOCAL_HASH && depth > DEPTH_TO_SHALLOW_SEARCH) {
 				Hash *localhash = search->thread_hash + (hash_code & ((1u << THREAD_LOCAL_HASH_SIZE) - 1));
-				vBoard hashboard = { search->board };
-				vhash_get_or_reset_local(localhash, hashboard);
+				vhash_get_or_reset_local(localhash, *(vBoard *)&search->board);
 				hash_update_local(localhash, alpha, beta, node.bestscore, node.bestmove);
 			}
 

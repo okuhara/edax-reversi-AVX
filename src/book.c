@@ -1246,6 +1246,8 @@ static int position_negamax(Position *position, Book *book)
 	Link *l;
 	Board target;
 	Position *child;
+	int old_value, old_lower, old_upper;
+	unsigned int old_counts[4];
 
 	if (!position_is_done(position, book)) {
 		GameStats stat = {0,0,0,0};
@@ -1255,8 +1257,8 @@ static int position_negamax(Position *position, Book *book)
 
 		position_set_done(position, book);
 
-		const int old_value = position->score.value, old_lower = position->score.lower, old_upper = position->score.upper;
-		const unsigned int old_counts[4] = {position->n_wins, position->n_draws, position->n_losses, position->n_lines};
+		old_value = position->score.value; old_lower = position->score.lower; old_upper = position->score.upper;
+		old_counts[0] = position->n_wins; old_counts[1] = position->n_draws; old_counts[2] = position->n_losses; old_counts[3] = position->n_lines;
 		position->score.value = position->score.lower = position->score.upper = -SCORE_INF;
 
 		if (position->leaf.score > -SCORE_INF) {
@@ -1595,11 +1597,10 @@ static void* negamax_worker(void *v)
  */
 static void book_negamax_position(Position *root, Book *book)
 {
-	book_test_add(book_test_negamaxes);
 	NegamaxWorker w[MAX_THREADS];
-	const int n = book_walk_threads();
-	int i;
-
+	int i, n;
+	book_test_add(book_test_negamaxes);
+	n = book_walk_threads();
 	if (n <= 1) {
 		position_negamax(root, book);
 		return;
@@ -2008,7 +2009,9 @@ static bool book_enhance_mark(Book *book, Position *root)
  */
 static bool book_has_symmetric_position(const Book *book, const Board *board)
 {
-	for (int s = 0; s < 8; ++s) {
+	int s;
+
+	for (s = 0; s < 8; ++s) {
 		Board equivalent;
 		board_symmetry(board, s, &equivalent);
 		if (position_array_probe(book_array(book, &equivalent), &equivalent)) return true;
@@ -2496,9 +2499,10 @@ static void position_array_init(PositionArray *a)
 
 static bool position_array_reserve(PositionArray *a, Book *book, int size)
 {
+	Position *positions;
+
 	if (a->size >= size) return true;
 	if ((size_t) size > SIZE_MAX / sizeof (Position)) return false;
-	Position *positions;
 	if (a->size < 0) {
 		positions = (Position*) malloc((size_t) size * sizeof (Position));
 		if (positions) {
@@ -3252,14 +3256,14 @@ void book_set_replaced_file(const char *file)
 void book_set_loaded_file(const char *file, const bool imported)
 {
 	const char *book_file = options.book_file;
-	size_t n;
+	size_t n, i;
 
 	if (file == NULL || book_file == NULL || strcmp(file, book_file) == 0) return; // (the book file itself: book_load() has cleared the mark)
 	n = strlen(book_file);
 	if (!imported && strncmp(file, book_file, n) == 0 && file[n] == '.') {
 		static const char *const extensions[] = {".store", ".dev", ".dev2", ".dev3", ".enh", ".mrg", ".play",
 			".gam", ".ext", ".exh", ".fill", ".fill2", ".lexp", ".err", ".dep", ".leaf", ".leaf2", ".leaf3", ".leaf4"};
-		for (size_t i = 0; i < sizeof extensions / sizeof *extensions; ++i) {
+		for (i = 0; i < sizeof extensions / sizeof *extensions; ++i) {
 			if (strcmp(file + n, extensions[i]) == 0) {
 				book_set_replaced_file(NULL);
 				return;
@@ -3305,8 +3309,9 @@ static long long book_file_positions(const char *file)
 static bool book_rename_back(const char *from, const char *to)
 {
 #ifdef _WIN32
+	DWORD e;
 	if (MoveFileExA(from, to, 0)) return true;
-	const DWORD e = GetLastError();
+	e = GetLastError();
 	errno = e == ERROR_ALREADY_EXISTS || e == ERROR_FILE_EXISTS ? EEXIST : EIO;
 	return false;
 #else
@@ -3455,7 +3460,7 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long sta
 {
 	Position *pool = loaded->pool, p;
 	PositionArray *a;
-	unsigned int i, used = 0;
+	unsigned int i, j, k, used = 0;
 
 	for (a = loaded->array; a < loaded->array + loaded->n; ++a) {
 		position_array_free(a);
@@ -3504,8 +3509,7 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long sta
 	// out, and the count check of book_load fails
 	for (a = loaded->array; a < loaded->array + loaded->n; ++a) {
 		if (a->size < 0) a->size = -1;
-		for (int k = 1; k < a->n; ++k) {
-			int j;
+		for (k = 1; k < a->n; ++k) {
 			for (j = 0; j < k && !board_equal(&a->positions[j].board, &a->positions[k].board); ++j) ;
 			if (j < k) {
 				position_free(a->positions + k);
@@ -4705,11 +4709,11 @@ static void book_link_tasks(Book *book, const bool exact)
 
 	for (i = 0; i < n; ++i) {
 		for (j = 0; j < task[i].n; ++j) {
-			if ((++i_item & 15) == 0 && book_progress_due(&next)) bprint("Linking book...%lld/%lld positions linked\r", i_item, n_items);
 			const unsigned long long item = task[i].item[j];
 			Position *p = TASK_POSITION(book, item);
 			const int x = TASK_MOVE(item);
 			const bool last = (j + 1 == task[i].n || (task[i].item[j + 1] >> 8) != (item >> 8));
+			if ((++i_item & 15) == 0 && book_progress_due(&next)) bprint("Linking book...%lld/%lld positions linked\r", i_item, n_items);
 			if (first) value = p->score.value; // score before the first item of this position
 			first = last;
 			if (x != TASK_NO_LINK) {
@@ -5118,14 +5122,15 @@ static bool book_fix_unique_boards(Book *book, int *n_fix)
 	BookTask task[MAX_THREADS];
 	const int n_tasks = book_parallel(book, book_fix_unique_find, task, NULL);
 	Position *moved = NULL;
-	long long n = 0, j;
+	long long n = 0, j, size;
 	int i;
 	bool oom = false;
+	unsigned int *buckets;
 
 	for (i = 0; i < n_tasks; ++i) { n += task[i].n; oom = oom || task[i].oom; }
 	if (n > 0 && !oom && (unsigned long long) n <= SIZE_MAX / sizeof *moved) {
 		moved = (Position*) malloc((size_t) n * sizeof *moved);
-		unsigned int *buckets = (unsigned int*) malloc((size_t) n * sizeof *buckets);
+		buckets = (unsigned int*) malloc((size_t) n * sizeof *buckets);
 		if (!moved || !buckets) oom = true;
 		if (!oom) {
 			long long k = 0;
@@ -5136,10 +5141,10 @@ static bool book_fix_unique_boards(Book *book, int *n_fix)
 			}
 			qsort(buckets, (size_t) n, sizeof *buckets, book_fix_bucket_compare);
 			for (k = 0; k < n && !oom;) {
-				const long long first = k;
+				long long first = k;
 				PositionArray *dest = book->array + buckets[k++];
 				while (k < n && buckets[k] == buckets[first]) ++k;
-				const long long size = dest->n + k - first;
+				size = dest->n + k - first;
 				oom = size > INT_MAX || !position_array_reserve(dest, book, (int) size);
 			}
 		}
@@ -5360,7 +5365,7 @@ void book_deepen(Book *book)
 	bprint("Deepening book...%d done\n", i);
 }
 
-static bool book_correct_concurrent(Book*, const char*, long long, int*, int*);
+static bool book_correct_concurrent(Book*, const char*, const long long, int*, int*);
 
 /**
  * @brief Correct wrong solved score in the book.
@@ -5735,6 +5740,7 @@ static void* book_expand_worker_ordered(void *v)
 	ExpandWorker *w = (ExpandWorker*) v;
 	ExpandShared *s = w->shared;
 	Book *book = s->book;
+	Position *p;
 
 	lock(&s->lock);
 	for (;;) {
@@ -5746,7 +5752,7 @@ static void* book_expand_worker_ordered(void *v)
 			if (s->next - s->applied >= s->n_slot) { condition_wait(&s->cond, &s->lock); continue; }
 			e = s->slot + s->next % s->n_slot;
 			e->index = s->next++;
-			const Position *p = book_position(book, book->todo_list.item[e->index]);
+			p = book_position(book, book->todo_list.item[e->index]);
 			e->skip = !position_is_todo(p, book) || p->leaf.move == NOMOVE;
 			if (e->skip) {
 				if (position_is_todo(p, book)) book_expand_count(s);

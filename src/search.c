@@ -1117,15 +1117,18 @@ void search_adjust_time(Search *search, const bool once)
  */
 bool search_continue(Search *search)
 {
+	long long e, last, prev;
+	double r, next;
+
 	if (search_time_ext_on(search)) {
 		// time_ext (search-b): start the next iteration only when enough of it is expected to end in the target of
 		// the move: an iteration cut early is mostly lost; the time left goes to the next moves
 		// (root_continue() in root.cpp has measured the iteration)
 		if (search->stop != RUNNING) return false;
-		const long long e = search_time(search) - search->time.start;
-		const long long last = search->time.last_iter, prev = search->time.prev_iter;
-		const double r = (prev > 0) ? MIN(MAX((double) last / prev, 2.0), 6.0) : 4.0;
-		const double next = last * r;
+		e = search_time(search) - search->time.start;
+		last = search->time.last_iter, prev = search->time.prev_iter;
+		r = (prev > 0) ? MIN(MAX((double) last / prev, 2.0), 6.0) : 4.0;
+		next = last * r;
 		return e <= search->time.target && e + options.time_ext_h * next <= (double) search->time.target;
 	}
 	return search_get_state(search) == RUNNING && search_time(search) <= search->time.mini;
@@ -1138,7 +1141,7 @@ bool search_continue(Search *search)
  */
 void search_check_timeout(Search *search)
 {
-	long long t;
+	long long t, extra;
 	Search *master = search->master;
 
 	assert(master->master == master);
@@ -1168,7 +1171,7 @@ void search_check_timeout(Search *search)
 			// A split search keeps the times copied when it was cloned. Up to nikque.32 it compared with them: having
 			// just given the master more time (a fail low), it stopped the whole search at the old time. The master's
 			// are the current ones, read again under the lock that their change is made with.
-			long long extra = search->time.extra;
+			extra = search->time.extra;
 			if (master->options.time_max > 0 || options.time_stop_master) {
 				spin_lock(&master->result->spin);
 				extra = master->time.extra;
