@@ -141,6 +141,11 @@ typedef struct Search {
 	struct Task *lazy[MAX_THREADS];               /**< lazy helpers at the root (search-b) */
 	int n_lazy;                                   /**< number of lazy helpers */
 	bool lazy_helper;                             /**< this search is a lazy helper: its root is not the result of the search */
+	struct {
+		int depth, selectivity;                   /**< level */
+		int move, score;                          /**< best move and its score */
+		bool known;                               /**< the score is exact at this level (else it is a bound, or nothing is read yet) */
+	} whole;                                      /**< the last result with all the moves of the root read (of the master search, under the lock of the result) */
 } Search;
 
 struct Node;
@@ -245,7 +250,8 @@ int PVS_midgame(Search*, const int, const int, int, struct Node*);
 int PVS_shallow(Search*, int, int, int);
 
 bool is_pv_ok(Search*, int, int);
-void record_best_move(Search*, const Move*, const int, const int, const int);
+void record_best_move(Search*, const Move*, const int, const int, const int, const bool);
+void search_tell_progress(Search*);
 int PVS_root(Search*, const int, const int, const int);
 int aspiration_search(Search*, int, int, const int, int);
 void iterative_deepening(Search*, int, int);

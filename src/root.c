@@ -146,6 +146,31 @@ static int guess_move(Search *search, Board *board)
 }
 
 /**
+ * @brief Tell the observer what the search has found so far, while it goes on.
+ *
+ * The result has the depth and the selectivity of the stage that is being read as soon as its first move is, when
+ * nothing is known of the other moves: a score was told as proven (100%) while a move not read yet was better. It is
+ * told here with the level of the last stage of which all the moves have been read. (The result itself, that the
+ * search uses, does not change; at the end of each stage it is told as it is: aspiration_search().)
+ *
+ * @param search Search.
+ */
+void search_tell_progress(Search *search)
+{
+	const Search *const master = search->master;
+	Result now;
+
+	spin_lock(&search->result->spin);
+	now = *search->result;
+	now.depth = master->whole.depth;
+	now.selectivity = master->whole.selectivity;
+	spin_unlock(&search->result->spin);
+	spin_init(&now.spin);
+	search->observer(&now);
+	spin_free(&now.spin);
+}
+
+/**
  * @brief Record best move.
  *
  * @param search Search.
@@ -153,8 +178,9 @@ static int guess_move(Search *search, Board *board)
  * @param alpha Alpha Bound.
  * @param beta Beta Bound.
  * @param depth Depth.
+ * @param whole All the moves of the root have been read (false: other moves are not, and may be better).
  */
-void record_best_move(Search *search, const Move *bestmove, const int alpha, const int beta, const int depth)
+void record_best_move(Search *search, const Move *bestmove, const int alpha, const int beta, const int depth, const bool whole)
 {
 	Board board;
 	Move move;
@@ -244,7 +270,10 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 		unlock(&search_log.lock);
 	}
 
-	if (has_changed && options.noise <= depth && search->options.verbosity == 3) search->observer(search->result);
+	if (has_changed && options.noise <= depth && search->options.verbosity == 3) {
+		if (whole) search->observer(search->result);
+		else search_tell_progress(search);
+	}
 }
 
 void log_current_move(Log *log, Search *search, const Move *move, const int alpha, const int beta, const bool parallel) {
@@ -444,7 +473,7 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 			else movelist_sort_cost(movelist, &hash_data.data);
 			movelist_sort_bestmove(movelist, node.bestmove);
 		}
-		record_best_move(search, movelist_first(movelist), alpha, beta, depth);
+		record_best_move(search, movelist_first(movelist), alpha, beta, depth, true);
 
 		if (movelist->n_moves == get_mobility(search->board.player, search->board.opponent)) {
 			hash_data.data.draft.c.depth = depth;
@@ -470,6 +499,57 @@ int PVS_root(Search *search, const int alpha, const int beta, const int depth)
 	return node.bestscore;
 }
 
+/** The result, as something known with all the moves of the root read (its lock is held). */
+static void root_set_whole(Search *search)
+{
+	const Result *const result = search->result;
+
+	search->whole.depth = MAX(0, result->depth);
+	search->whole.selectivity = result->selectivity;
+	search->whole.move = result->move;
+	search->whole.score = result->score;
+	search->whole.known = (result->bound[result->move].lower == result->score && result->bound[result->move].upper == result->score);
+}
+
+/** A window of a stage has been searched: when its score is known, the result is that of the whole stage (it may be searched again for its line of moves). */
+static void root_end_window(Search *search)
+{
+	const Result *const result = search->result;
+
+	if (search->stop != RUNNING) return;
+	spin_lock(&search->result->spin);
+	if (result->bound[result->move].lower == result->score && result->bound[result->move].upper == result->score) root_set_whole(search);
+	spin_unlock(&search->result->spin);
+}
+
+/**
+ * @brief The stage that goes to the end of the game at 100% has been stopped: tell what is known.
+ *
+ * The result is recorded each time a move becomes the best one, as soon as the first move is read. Its score is then
+ * the exact one of this move, or a bound of it, and nothing is known of the others: it was told as the exact score of
+ * the position, when the time ended or after a stop. Now 100% is told only when all the moves have been read and the
+ * score is known; else the depth and the selectivity are those of the stage before. The move and the score stay the
+ * best ones found, as they have always been.
+ *
+ * @param search Search.
+ * @param depth Depth of the stage before.
+ * @param selectivity Selectivity of the stage before.
+ */
+static void root_stopped(Search *search, const int depth, const int selectivity)
+{
+	Result *const result = search->result;
+
+	if (search->stop == RUNNING) return;
+	spin_lock(&result->spin);
+	if (result->depth >= search->eval.n_empties && result->selectivity >= NO_SELECTIVITY
+	&& !(search->whole.known && search->whole.depth >= search->eval.n_empties && search->whole.selectivity >= NO_SELECTIVITY
+	  && search->whole.move == result->move && search->whole.score == result->score)) {
+		result->depth = depth;
+		result->selectivity = MIN(selectivity, NO_SELECTIVITY - 1);
+	}
+	spin_unlock(&result->spin);
+}
+
 /**
  * @brief Aspiration window.
  *
@@ -487,6 +567,7 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 	int i;
 	int old_score;
 	Move *move;
+	int depth_before, selectivity_before;
 	extern Log xboard_log;
 
 	assert(alpha < beta);
@@ -527,6 +608,13 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 		unlock(&search_log.lock);
 	}
 
+	// what is told while the moves of this stage are read, or if it is stopped: the result of the stage before
+	spin_lock(&search->result->spin);
+	root_set_whole(search);
+	depth_before = search->whole.depth;
+	selectivity_before = search->whole.selectivity;
+	spin_unlock(&search->result->spin);
+
 	foreach_move(move, search->movelist) {
 		search->result->bound[move->x].lower = low;
 		search->result->bound[move->x].upper = high;
@@ -547,7 +635,7 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 				unlock(&search_log.lock);
 			}
 			score = PVS_root(search, alpha, beta, depth);
-
+			root_end_window(search);
 		} else { // otherwise iterate search with small windows until the score is bounded by the window, or a cut
 			left = right = (i <= 0 ? 1 : i) * width;
 			for (;;) {
@@ -564,6 +652,7 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 				}
 
 				score = PVS_root(search, low, high, depth);
+				root_end_window(search);
 
 				if (search_get_state(search) != RUNNING) break;
 
@@ -612,8 +701,8 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 		if (score == old_score) break;
 	}
 
-	// if (search_get_state(search) == RUNNING) record_best_move(search, movelist_first(&search->movelist), alpha, beta, depth);
-
+	if (search_get_state(search) == RUNNING) record_best_move(search, movelist_first(&search->movelist), alpha, beta, depth, true);
+	root_stopped(search, depth_before, selectivity_before);
 	search->result->time = search_time(search);
 	search->result->n_nodes = search_count_nodes(search);
 	if (options.noise <= depth && search->options.verbosity >= 2) {
@@ -812,6 +901,9 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	long long t;
 	bool has_time;
 	int old_depth, old_selectivity, tmp_selectivity;
+	int first_depth, first_selectivity;
+	int record_depth = -1, record_selectivity = -1; // depth and selectivity of the root record whose value is recorded before the first search (-1: none)
+	bool record_exact = false; // (else the value recorded is that of the evaluation)
 
 	assert(alpha < beta);
 	assert(SCORE_MIN <= alpha && alpha <= SCORE_MAX);
@@ -828,6 +920,8 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	result->time = 0;
 	result->n_nodes = 0;
 	line_init(&result->pv, search->player);
+	search->whole.depth = search->whole.selectivity = 0;
+	search->whole.known = false;
 
 	// special case: game over...
 	if (movelist_is_empty(movelist) && !can_move(search->board.opponent, search->board.player)) {
@@ -878,8 +972,15 @@ void iterative_deepening(Search *search, int alpha, int beta)
 			hash_print(&hash_data, search_log.f);
 			fprintf(search_log.f, "\n");
 		}
+		if (log_is_open(&search_log)) {
+			log_print(&search_log, "--- Next Search ---: ");
+			hash_print(&hash_data, search_log.f);
+		}
 		old_depth = hash_data.draft.c.depth;
 		old_selectivity = hash_data.draft.c.selectivity;
+		record_depth = old_depth;
+		record_selectivity = old_selectivity;
+		record_exact = (USE_PREVIOUS_SEARCH && hash_data.rec.bounds.lower == hash_data.rec.bounds.upper);
 
 		if (USE_PREVIOUS_SEARCH) {
 			if (hash_data.rec.bounds.lower == hash_data.rec.bounds.upper) {
@@ -917,6 +1018,23 @@ void iterative_deepening(Search *search, int alpha, int beta)
 		unlock(&search_log.lock);
 	}
 
+	// The result recorded before the first search holds the value of the root record: its depth and selectivity are not to
+	// be above those of that record. (get_last_level() takes the greatest of each along the line, which only chooses the
+	// stage to start from: up to now a value not proven could be recorded as exact, and kept so if the search was stopped
+	// at once.) Without an exact record the value is that of the evaluation, and with moves excluded (hint, analyze) it may
+	// be that of an excluded move: no depth.
+	first_depth = old_depth;
+	first_selectivity = old_selectivity;
+	if (record_depth >= 0) {
+		first_depth = MIN(first_depth, record_depth);
+		first_selectivity = MIN(first_selectivity, record_selectivity);
+		if (!record_exact) {
+			first_depth = 0;
+			first_selectivity = search->selectivity;
+		}
+	}
+	if (!movelist_is_empty(movelist) && movelist->n_moves < get_mobility(search->board.player, search->board.opponent)) first_depth = 0;
+
 	// sort moves & display initial value
 	tmp_selectivity = search->selectivity; search->selectivity = old_selectivity;
 	if (!movelist_is_empty(movelist)) {
@@ -928,12 +1046,14 @@ void iterative_deepening(Search *search, int alpha, int beta)
 		}
 		movelist_sort(movelist);
 		bestmove = movelist_first(movelist); bestmove->score = score;
-		record_best_move(search, bestmove, alpha, beta, old_depth);
+		search->selectivity = first_selectivity;
+		record_best_move(search, bestmove, alpha, beta, first_depth, true);
 		assert(SCORE_MIN <= result->score  && result->score <= SCORE_MAX);
 	} else {
 		Move pass = MOVE_PASS;
 		bestmove = &pass; bestmove->score = score;
-		record_best_move(search, bestmove, alpha, beta, old_depth);
+		search->selectivity = first_selectivity;
+		record_best_move(search, bestmove, alpha, beta, first_depth, true);
 		assert(SCORE_MIN <= result->score  && result->score <= SCORE_MAX);
 	}
 	search->selectivity = tmp_selectivity;

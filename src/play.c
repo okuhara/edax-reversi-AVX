@@ -399,7 +399,7 @@ void play_go(Play *play, const bool update)
 				search->options.depth, selectivity_table[search->options.selectivity].percent);
 		}
 
-		search->observer(search->result);
+		search_tell_progress(search);
 		thread_join(play->ponder.thread);
 		play->ponder.launched = false;
 		search->observer(search->result);

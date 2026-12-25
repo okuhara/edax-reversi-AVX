@@ -583,7 +583,7 @@ static bool skip_search(Engine *engine, int *old_score)
 			else if (hash_data.rec.bounds.lower > SCORE_MIN) return false;
 			bestmove = movelist_first(movelist);
 			bestmove->score = *old_score;
-			record_best_move(search, bestmove, options.alpha, options.beta, search->depth);
+			record_best_move(search, bestmove, options.alpha, options.beta, search->depth, true);
 			bound =  search->result->bound + bestmove->x;
 
 			if (bound->lower != bound->upper || is_pv_ok(search, bestmove->x, search->depth)) {
