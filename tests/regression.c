@@ -391,6 +391,188 @@ static int case_after_37(const char *t)
  return 0;
 }
 
+/*
+ * oldbook: book files as the former versions wrote them, made here byte by byte (not by the functions of the book), with the values
+ * at the ends of what each field holds: counts around 8, 16 and 32 bits, scores and link scores of a whole byte, levels 0 to 60 with
+ * the progress marks, 0 to 34 links. Each one is read as it is and saved again with the same bytes (but the date), with 1 and 8 threads,
+ * whatever the order of its positions; merged into another book, it gives the same book with 1 and 8 threads.
+ */
+typedef struct OldPosition { Board board; unsigned int count[4]; signed char value,lower,upper; unsigned char level,marks,n_link; unsigned char links[2*34],leaf[2]; } OldPosition;
+#ifdef BEFORE_38
+static void position_get_counts_n(const Position *p,const Book *b,unsigned int n[4]){(void)b;n[0]=p->n_wins;n[1]=p->n_draws;n[2]=p->n_losses;n[3]=p->n_lines;}
+#endif
+static bool old_write(const char *name,const OldPosition *p,const unsigned int n,const int twist)
+{
+	const unsigned char date[8]={0xEA,0x07,3,4,5,6,7,0}; /* (2026, March 4, 5:06:07) */
+	const int settings[5]={18,22,2,1,1};
+	unsigned char *o=(unsigned char*)malloc(64+(size_t)n*(40+2*35)),*q=o;
+	unsigned int i;
+	FILE *f;
+	bool ok;
+#define OLD(v,size) (memcpy(q,v,size),q+=(size))
+	if(!o)return false;
+	OLD("XADEKOOB\4\4",10);OLD(date,8);OLD(settings,20);OLD(&n,4); /* (release 4: Edax 4.4) */
+	for(i=0;i<n;++i,++p){
+		const unsigned char level=(unsigned char)(p->level|p->marks<<6);
+		const short v[3]={p->value,p->lower,p->upper};
+		OLD(&p->board.player,8);OLD(&p->board.opponent,8);OLD(p->count,16);OLD(v,6);OLD(&p->n_link,1);OLD(&level,1);OLD(p->links,2*(size_t)p->n_link);OLD(p->leaf,2);
+	}
+#undef OLD
+	if(twist==1)--q; /* cut */
+	if(twist==2)*q++=0; /* a byte more */
+	f=fopen(name,"wb");
+	ok=f&&fwrite(o,1,(size_t)(q-o),f)==(size_t)(q-o);
+	if(f&&fclose(f)!=0)ok=false;
+	free(o);
+	return ok;
+}
+/* the same bytes, but the release and the date (those of the save) */
+static bool old_same(const char *a,const char *b)
+{
+	FILE *f=fopen(a,"rb"),*g=fopen(b,"rb");
+	long i=0;
+	int x=0,y=0;
+	if(f&&g)do{x=getc(f);y=getc(g);if(x!=y&&(i<9||i>17))break;++i;}while(x!=EOF&&y!=EOF);
+	if(f)fclose(f);
+	if(g)fclose(g);
+	return f&&g&&x==EOF&&y==EOF;
+}
+static int old_book_test(void)
+{
+	static const unsigned int edge[]={0,1,2,127,128,253,254,255,256,257,16383,16384,65533,65534,65535,65536,65537,2097151,2097152,0x7fffffff,0x80000000u,0xfffffffeu,0xffffffffu};
+	const int n_edge=(int)(sizeof edge/sizeof *edge);
+	int bad=0,n_cur=1,n_next,refused=0,ply,i,k,order,threads;
+	unsigned int n=0,j,*first=(unsigned int*)calloc(65537,sizeof *first);
+	Board *cur=(Board*)malloc(sizeof(Board)),*next;
+	OldPosition *p=(OldPosition*)calloc(200000,sizeof *p),*sorted;
+	Book seen={0};
+	unsigned long long print[2]={0};
+	options.verbosity=0;
+	/* every position up to ply 8 (unique boards) */
+	book_init(&seen);board_init(cur);
+	for(ply=0;ply<=8;++ply){next=(Board*)malloc((size_t)n_cur*MAX_MOVE*sizeof(Board));n_next=0;
+		for(i=0;i<n_cur;++i){Board u;Position q;board_unique(cur+i,&u);if(book_probe(&seen,&u))continue;position_init(&q);q.board=u;if(book_add(&seen,&q)<=0||n==200000)return 2;p[n++].board=u;
+			if(ply<8){unsigned long long m=board_get_moves(&u);int x;foreach_bit(x,m)board_next(&u,x,next+n_next++);}}
+		free(cur);cur=next;n_cur=n_next;}
+	free(cur);book_free(&seen);
+	for(j=0;j<n;++j){OldPosition *q=p+j;
+		for(k=0;k<4;++k)q->count[k]=j%5==4?rr()%200:edge[(j*(2*k+1)+j/n_edge*k)%n_edge];
+		q->value=(signed char)((int)(j%255)-127);q->lower=(signed char)((int)(j*7%255)-127);q->upper=(signed char)((int)(j*11%255)-127);
+		q->level=(unsigned char)(j%61);q->marks=(unsigned char)(j/61%4);q->n_link=(unsigned char)(j%3?j%6:j%35);
+		q->leaf[1]=q->n_link==34?NOMOVE:(unsigned char)(j%66);q->leaf[0]=(unsigned char)(j%256);
+		for(k=0;k<q->n_link;++k){q->links[2*k]=(unsigned char)rr();q->links[2*k+1]=(unsigned char)((j+k*3)%65);}}
+	/* in the order of the buckets of the book (the one that a save gives), then in another one */
+	sorted=(OldPosition*)malloc(n*sizeof *p);
+	for(j=0;j<n;++j)++first[(board_get_hash_code(&p[j].board)&65535)+1];
+	for(i=0;i<65536;++i)first[i+1]+=first[i];
+	for(j=0;j<n;++j)sorted[first[board_get_hash_code(&p[j].board)&65535]++]=p[j];
+	if(!old_write("audit-old-a.dat",sorted,n,0)||!old_write("audit-old-b.dat",p,n,0))return 2;
+	for(order=0;order<2;++order)for(threads=1;threads<=8;threads+=7){Book b={0};
+		options.n_task=threads;
+		if(!book_load(&b,order?"audit-old-b.dat":"audit-old-a.dat")){printf("OLDBOOK order %d threads %d: not loaded\n",order,threads);++bad;continue;}
+		if(b.n_nodes!=n||b.options.level!=18||b.options.n_empties!=22)++bad;
+		for(j=0;j<n;++j){const OldPosition *q=p+j;const Position *r=book_probe(&b,&q->board);unsigned int c[4];
+			if(!r){++bad;continue;}
+			position_get_counts_n(r,&b,c);
+			if(memcmp(c,q->count,16)||r->score.value!=q->value||r->score.lower!=q->lower||r->score.upper!=q->upper||r->level!=q->level||r->marks!=q->marks||r->n_link!=q->n_link
+			 ||(q->n_link&&memcmp(position_links(r),q->links,2*(size_t)q->n_link))||(unsigned char)r->leaf.score!=q->leaf[0]||r->leaf.move!=q->leaf[1])++bad;}
+		if(!book_save(&b,"audit-old-c.dat"))++bad;
+		book_free(&b);
+		if(order==0){if(!old_same("audit-old-c.dat","audit-old-a.dat")){printf("OLDBOOK threads %d: saved with other bytes\n",threads);++bad;}}
+		else{Book c={0},d={0};if(!book_load(&c,"audit-old-c.dat")||c.n_nodes!=n||!book_load(&d,"audit-old-a.dat")||book_fingerprint(&c)!=book_fingerprint(&d))++bad;book_free(&c);book_free(&d);}
+	}
+	/* merged into a book that holds a part of its positions */
+	if(!old_write("audit-old-c.dat",sorted,n/3,0))return 2;
+	for(k=0;k<2;++k){Book b={0};options.n_task=k?8:1;if(!book_load(&b,"audit-old-c.dat")||!book_merge_file(&b,"audit-old-b.dat")||b.n_nodes!=n){++bad;continue;}
+		print[k]=book_fingerprint(&b);book_save(&b,k?"audit-old-e.dat":"audit-old-d.dat");merge_hint_free();book_free(&b);}
+	if(print[0]!=print[1]||!old_same("audit-old-d.dat","audit-old-e.dat")){printf("OLDBOOK: another merge with threads\n");++bad;}
+	/* what no version reads: level 61, a move 66, 35 moves, a byte less, a byte more */
+	if(!old_write("audit-old-d.dat",sorted,1000,0))return 2;
+	for(k=0;k<5;++k)for(threads=1;threads<=8;threads+=7){Book b={0},d={0};OldPosition keep=sorted[n/2],*q=sorted+n/2;unsigned long long before;options.n_task=threads;
+		if(k==0)q->level=61;
+		if(k==1)q->leaf[1]=66;
+		if(k==2){q->n_link=34;q->leaf[1]=5;}
+		if(!old_write("audit-old-c.dat",sorted,n,k==3?1:k==4?2:0))return 2;
+		*q=keep;
+		if(book_load(&b,"audit-old-c.dat"))++bad;else ++refused;
+		book_free(&b);
+		if(!book_load(&d,"audit-old-d.dat"))return 2;
+		before=book_fingerprint(&d);
+		if(book_merge_file(&d,"audit-old-c.dat")||d.n_nodes!=1000||book_fingerprint(&d)!=before)++bad;else ++refused;
+		book_free(&d);}
+	options.n_task=1;
+	printf("OLDBOOK positions=%u differences=%d damaged files refused=%d (20 expected)\n",n,bad,refused);
+	free(p);free(sorted);free(first);
+	remove("audit-old-a.dat");remove("audit-old-b.dat");remove("audit-old-c.dat");remove("audit-old-d.dat");remove("audit-old-e.dat");
+	return bad||refused!=20?2:0;
+}
+#ifndef BEFORE_38
+/* bookcounts: the counts that do not fit in a position, in the tables of the book: put, changed and removed at random, against a plain copy. */
+static int book_counts_test(void)
+{
+	enum { N = 20000 };
+	Position *p=(Position*)calloc(N,sizeof *p);
+	unsigned int (*ref)[4]=(unsigned int(*)[4])calloc(N,sizeof *ref),c[4],in=0,kept=0;
+	Book b={0};
+	int i,k,step,bad=0;
+	for(i=0;i<N;++i){p[i].board.player=(unsigned long long)rr()<<32|rr();p[i].board.opponent=((unsigned long long)rr()<<32|rr())&~p[i].board.player;}
+	for(step=0;step<600000;++step){
+		const unsigned int shift=rr()%32,mode=rr()%4;
+		i=(int)(rr()%N);
+		if(mode==3){if(position_counts_in_table(p+i))book_counts_erase(&b,&p[i].board);for(k=0;k<4;++k){p[i].count[k]=0;ref[i][k]=0;}continue;}
+		for(k=0;k<4;++k)ref[i][k]=rr()>>shift;
+		position_set_counts_n(p+i,&b,ref[i]);
+		position_get_counts_n(p+(i=(int)(rr()%N)),&b,c);
+		if(memcmp(c,ref[i],16))++bad;
+	}
+	for(i=0;i<N;++i){position_get_counts_n(p+i,&b,c);if(memcmp(c,ref[i],16))++bad;if(position_counts_in_table(p+i)){++in;if(ref[i][0]<255&&ref[i][1]<255&&ref[i][2]<255&&ref[i][3]<255)++bad;}}
+	for(k=0;k<BOOK_COUNTS_TABLES;++k)kept+=b.counts->table[k].n;
+	printf("BOOKCOUNTS differences=%d positions in the tables=%u entries=%u\n",bad,in,kept);
+	if(kept!=in||in<1000)++bad;
+	book_counts_free(&b);free(p);free(ref);
+	return bad?2:0;
+}
+/* mergehint: the leaves of the merged book, kept for the positions that are in both books: sorted, each one is found at the place of its position. */
+static int merge_hint_test(void)
+{
+	Book s={0},d={0};
+	Board *cur=(Board*)malloc(sizeof(Board)),*next;
+	long long unsorted=0,missing=0,n=0,j;
+	int n_cur=1,n_next,ply,i,l,pass,bad=0;
+	options.verbosity=0;
+	book_init(&s);book_init(&d);board_init(cur);
+	for(ply=1;ply<=7;++ply){next=(Board*)malloc((size_t)n_cur*MAX_MOVE*sizeof(Board));n_next=0;
+		for(i=0;i<n_cur;++i){unsigned long long m=board_get_moves(cur+i);int x;foreach_bit(x,m){Board nb,u;Position q;board_next(cur+i,x,&nb);board_unique(&nb,&u);if(book_probe(&s,&u))continue;
+			position_init(&q);q.board=u;q.leaf.move=(unsigned char)first_bit(board_get_moves(&u));q.leaf.score=(signed char)(rr()%129-64);q.level=10;if(book_add(&s,&q)<=0)return 2;
+			if(rr()%3){position_init(&q);q.board=u;q.level=10;if(book_add(&d,&q)<=0)return 2;}
+			next[n_next++]=u;}}
+		free(cur);cur=next;n_cur=n_next;}
+	free(cur);
+	if(!book_save(&s,"audit-hint-src.dat")||!book_save(&d,"audit-hint-dst.dat"))return 2;
+	for(pass=0;pass<2;++pass){ /* one thread, then several */
+		options.n_task=pass?4:1;
+		book_free(&d);memset(&d,0,sizeof d);
+		if(!book_load(&d,"audit-hint-dst.dat")||!book_merge_file(&d,"audit-hint-src.dat"))return 2;
+		unsorted=missing=n=0;
+		for(l=0;l<MERGE_HINT_LISTS;++l)for(j=0;j<merge_hint[l].n;++j){
+			const MergeHint h=merge_hint[l].hint[j];
+			const unsigned long long key=((unsigned long long)l<<merge_hint_shift|h>>44)<<32|(h>>21&0x7fffff);
+			const Position *q=book_probe(&s,&book_position(&d,key)->board);
+			Link leaf;
+			++n;
+			if(j&&merge_hint[l].hint[j-1]>>21>=h>>21)++unsorted;
+			if(!q||!merge_hint_find(key,10,&leaf)||leaf.move!=q->leaf.move||leaf.score!=q->leaf.score||merge_hint_find(key,11,&leaf))++missing;
+		}
+		printf("MERGE threads=%d hints=%lld (source %u positions, destination %u after the merge) unsorted=%lld missing=%lld\n",options.n_task,n,s.n_nodes,d.n_nodes,unsorted,missing);
+		if(n<1000||unsorted||missing||d.n_nodes!=s.n_nodes)++bad;
+		merge_hint_free();
+	}
+	options.n_task=1;
+	book_free(&s);book_free(&d);
+	remove("audit-hint-src.dat");remove("audit-hint-dst.dat");
+	return bad?2:0;
+}
+#endif
 int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init();edge_stability_init();const char *t=argv[1];
  if(!strcmp(t,"bool")){bool b=false;options_read("book-usage","abcdef");printf("value=%d\n",b);}
  else if(!strcmp(t,"short")){Base b;base_init(&b);char *p=malloc(2);p[0]='x';p[1]=0;base_load(&b,p);free(p);base_free(&b);}
@@ -542,6 +724,11 @@ int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init()
  else if(!strcmp(t,"cassio")){init_engine(1);Engine *e=calloc(1,sizeof *e);e->search=engine_create_search();for(int i=0;i<24;++i){Board b=late_board(3+i%7);char text[80];int want=ref_solve(b,-65,65);for(int repeat=0;repeat<2;++repeat){int got=engine_endgame_search(e,board_to_string(&b,BLACK,text),-64,64,100);if(got!=want){printf("FAIL Cassio expected=%d actual=%d\n",want,got);return 2;}}}engine_free(e->search);free(e);puts("PASS Cassio endgame API 24 positions x 2 repeated searches");}
  else if(!strcmp(t,"events")){Event ev;event_init(&ev);int expected=0;for(int i=0;i<10000;++i){char b[32];sprintf(b,"%d",i);event_add_message(&ev,string_duplicate(b));if(i%3==0){char *s=event_peek_message(&ev);if(!s||atoi(s)!=expected++)return 2;free(s);}}char *s;while((s=event_peek_message(&ev))){if(atoi(s)!=expected++)return 2;free(s);}printf("PASS event FIFO %d messages with wrap and growth\n",expected);event_free(&ev);}
  else if(!strcmp(t,"missinglink")){if(!have_fixture())return 2;Search s;init_search(&s,1);Book b={0};if(!book_load(&b,FIXTURE)||b.n_nodes!=2)return 2;b.search=&s;Position *root=book_root(&b),*child=NULL,*p;PositionArray *a;Book *bp=&b;foreach_position(p,a,bp)if(p!=root)child=p;if(!root||!child||root->n_link==0)return 2;{PositionArray *ca=b.array+(board_get_hash_code(&child->board)&(b.n-1));book_remove_at(&b,ca,(int)(child-ca->positions));}book_clean(&b);position_negamax(book_root(&b),&b);book_fix(&b);root=book_root(&b);printf("MISSING LINK nodes=%d root_links_after_fix=%d\n",b.n_nodes,root->n_link);if(b.n_nodes!=1||root->n_link!=0)return 2;book_free(&b);search_free(&s);}
+ else if(!strcmp(t,"oldbook"))return old_book_test();
+#ifndef BEFORE_38
+ else if(!strcmp(t,"bookcounts"))return book_counts_test();
+ else if(!strcmp(t,"mergehint"))return merge_hint_test();
+#endif
  else if(!strcmp(t,"mergefile")){if(copy_cut(FIXTURE,"audit-merge-truncated.dat")<0)return 2;Book d={0};book_init(&d);int ok=book_merge_file(&d,"audit-merge-truncated.dat");printf("MERGE truncated_source accepted=%d destination_nodes=%d\n",ok,d.n_nodes);if(ok||d.n_nodes!=0)return 2;ok=book_merge_file(&d,FIXTURE);printf("MERGE complete_source accepted=%d destination_nodes=%d\n",ok,d.n_nodes);if(!ok||d.n_nodes!=2)return 2;book_free(&d);}
  else if(!strcmp(t,"linkstore")){Position p;Link l;int i,ok;position_init(&p);for(i=0;i<7;++i){l.move=(unsigned char)i;l.score=(signed char)i;position_add_link(&p,&l);}ok=p.n_link==7&&position_links(&p)[6].move==6;{Link keep[3]={{1,1},{3,3},{5,5}};position_set_links(&p,keep,3);}ok=ok&&p.n_link==3&&position_links(&p)[2].move==5;for(i=10;i<13;++i){l.move=(unsigned char)i;l.score=0;position_add_link(&p,&l);}ok=ok&&p.n_link==6&&position_links(&p)[0].move==1&&position_links(&p)[5].move==12;position_free(&p);printf("LINK storage inline/heap ok=%d\n",ok);if(!ok)return 2;}
  else if(!strcmp(t,"mergetwice")){ /* a second merge must not take the positions of the first one for duplicated positions; a merge that fails must only remove what it added */
