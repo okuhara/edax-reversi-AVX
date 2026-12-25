@@ -4146,6 +4146,8 @@ static bool book_stream_seek(BookStream *s, const long long place)
 	return book_file_seek(s->f, place);
 }
 
+#include "book_blocks.c"
+
 /**
  * @brief Load the positions of a book file saved in another bucket order (book_load): a book whose buckets
  * were more (after book subtree or book prune) or fewer (a book that grew) when it was saved.
@@ -4290,7 +4292,7 @@ bool book_load(Book *book, const char *file)
 		Position p, *pool = NULL;
 		unsigned int used = 0;
 		int last_bucket = -1;
-		bool pooling;
+		bool pooling, by_blocks = false;
 		unsigned int header_edax, header_book;
 		unsigned char header_version, header_release;
 		unsigned int i, expected;	// the position count is saved as a 32-bit unsigned int
@@ -4354,11 +4356,18 @@ bool book_load(Book *book, const char *file)
 		pool = loaded.pool ? book_pool_start(loaded.pool) : NULL;
 		loaded.pool_size = pool ? expected : 0;
 		pooling = (pool != NULL);
-		if (!book_stream_open(&stream, f)) {
+		if (pooling && expected >= BOOK_BLOCKS_LEAST && start >= 0 && book_walk_threads() > 1) {
+			by_blocks = book_load_blocks(&loaded, file, start, expected); // (with several threads: the same book)
+			if (!by_blocks && !book_file_seek(f, start)) {
+				error("Cannot read %s again\n", file);
+				goto book_load_failed;
+			}
+		}
+		if (!by_blocks && !book_stream_open(&stream, f)) {
 			error("cannot allocate the book read buffer\n");
 			goto book_load_failed;
 		}
-		for (i = 0; i < expected; ++i) {
+		for (i = by_blocks ? expected : 0; i < expected; ++i) {
 			if (!position_read(&p, &stream, &loaded)) {
 				error("Truncated or damaged opening book %s at position %u/%u\n", file, i, expected);
 				goto book_load_failed;
@@ -4393,8 +4402,8 @@ bool book_load(Book *book, const char *file)
 			}
 		}
 
-		if (pool && used < expected) book_pool_shrink(&loaded, used); // release the unused part of the pool
-		if (ferror(f) || !book_stream_at_end(&stream) || loaded.n_nodes != expected) {
+		if (!by_blocks && pool && used < expected) book_pool_shrink(&loaded, used); // release the unused part of the pool
+		if (!by_blocks && (ferror(f) || !book_stream_at_end(&stream) || loaded.n_nodes != expected)) {
 			error("Invalid opening book size or position count in %s\n", file);
 			goto book_load_failed;
 		}
@@ -4709,7 +4718,9 @@ static bool book_save_to(Book *book, const char *file, const bool keep_replaced)
 	r += fwrite(&book->options, sizeof book->options, 1, f);
 	r += fwrite(&book->n_nodes, sizeof book->n_nodes, 1, f);
 
-	if (r == 7) {
+	if (r == 7 && book->n_nodes >= BOOK_BLOCKS_LEAST && book_walk_threads() > 1) { // (with several threads: the same file)
+		if (!book_write_blocks(book, f)) r = 0;
+	} else if (r == 7) {
 		BookStream stream;
 		if (!book_stream_open(&stream, f)) r = 0;
 		else {
@@ -5633,6 +5644,195 @@ static void book_remove_done(Book *book)
 	book_remove_unless(book, position_kept_after_merge);
 }
 
+/** What the threads that merge a book file by blocks share. */
+typedef struct BookMerge {
+	Book *dest;
+	BookBatch *b;              /**< blocks to decode */
+	Position *added;           /**< positions to add, from the start of the places of each block */
+	unsigned int *bucket;      /**< their buckets; those of the hints of a block are put from the end of its places */
+	MergeHint *hint;           /**< hints, from the start of the places of each block */
+	struct { int n_added, n_hint; } done[BOOK_BATCH_BLOCKS];
+	int n_owners;              /**< each thread adds the positions of its own buckets */
+	BookTotal n_new, n_unused; /**< positions added; places of the pool no longer used */
+	BookFlag wrong, no_hint;
+} BookMerge;
+
+/** @brief Check that a block holds positions. */
+static void merge_check(void *v, const int i)
+{
+	BookMerge *m = (BookMerge*) v;
+	BookBlock *k = m->b->block + i;
+	const unsigned char *h = k->data;
+	Position p;
+	int j;
+
+	for (j = 0; j < k->n; ++j) {
+		h = position_decode(&p, h, NULL);
+		if (h == NULL) { flag_set(&m->wrong); break; }
+		position_free(&p);
+	}
+	k->hash = record_hash(k->data, k->size, 0);
+}
+
+/** @brief Look for the positions of a block in the destination: those to add, and the hints of the others. */
+static void merge_find(void *v, const int i)
+{
+	BookMerge *m = (BookMerge*) v;
+	const Book *dest = m->dest;
+	BookBlock *k = m->b->block + i;
+	const unsigned char *h = k->data;
+	const size_t at = k->first - m->b->first;
+	BoardProbe probe[64];
+	Position p[64];
+	int j, l, n, n_new = 0, n_hint = 0;
+
+	for (j = 0; j < k->n; j += n) {
+		n = MIN(64, k->n - j);
+		for (l = 0; l < n; ++l) {
+			h = position_decode(p + l, h, NULL); // (position_merge does not copy the counts)
+			if (h == NULL) {
+				flag_set(&m->wrong);
+				while (l > 0) position_free(p + --l);
+				goto end;
+			}
+			board_probe_start(probe + l, dest, &p[l].board);
+		}
+		for (l = 0; l < n; ++l) board_probe_fetch(probe + l);
+		for (l = 0; l < n; ++l) {
+			const Position *q = board_probe_end(probe + l);
+			const unsigned int b = (unsigned int) (probe[l].array - dest->array);
+			if (q == NULL) {
+				Position *merged = m->added + at + n_new;
+				position_merge(merged, p + l);
+				// a board written in another orientation (a book file of another tool): in the bucket of its unique board,
+				// where it is looked for (up to v4.5.5-nikque.26 the merge linked no move to it, then book_fix moved it there)
+				position_unique(merged);
+				m->bucket[at + n_new++] = b;
+			} else if (position_is_done(q, dest)) { // (twice in the file)
+				flag_set(&m->wrong);
+			} else if (p[l].leaf.move != NOMOVE && p[l].leaf.move != q->leaf.move && p[l].level == q->level && board_equal(&p[l].board, &q->board)) {
+				// a position of the destination: remember the source leaf (see book_link_parallel). It is used if the leaf of
+				// the destination becomes a link: not if it is the same one, nor if the level is not the same.
+				// (a board of the file that is not the unique one has its leaf in another orientation: no hint)
+				m->bucket[at + k->n - 1 - n_hint] = b;
+				m->hint[at + n_hint++] = merge_hint_make(b, (unsigned int) (q - probe[l].array->positions), &p[l].leaf, p[l].level);
+			}
+		}
+		for (l = 0; l < n; ++l) position_free(p + l);
+	}
+end:
+	m->done[i].n_added = n_new;
+	m->done[i].n_hint = n_hint;
+	k->hash = record_hash(k->data, k->size, 0);
+}
+
+/** @brief Add the missing positions of the buckets of a thread, and keep the hints of its lists. */
+static void merge_add(void *v, const int w)
+{
+	BookMerge *m = (BookMerge*) v;
+	Book part = *m->dest; // (what adding a position to a bucket changes in the book: the places of the pool no longer used)
+	long long n = 0;
+	int i, j;
+
+	part.pool_unused = 0;
+	for (i = 0; i < m->b->n; ++i) {
+		const size_t at = m->b->block[i].first - m->b->first;
+		for (j = 0; j < m->done[i].n_added; ++j) {
+			const unsigned int b = m->bucket[at + j];
+			if ((int) ((b >> 4) % (unsigned int) m->n_owners) != w) continue;
+			if (position_array_add(m->dest->array + b, m->added + at + j, &part) > 0) ++n;
+			else flag_set(&m->wrong); // (twice in the file, or no memory)
+		}
+		if (!flag_is_set(&m->no_hint)) for (j = 0; j < m->done[i].n_hint; ++j) {
+			const unsigned int b = m->bucket[at + m->b->block[i].n - 1 - j];
+			if ((int) (b >> merge_hint_shift) % m->n_owners == w && !merge_hint_add(b, m->hint[at + j])) flag_set(&m->no_hint);
+		}
+	}
+	total_add(&m->n_new, n);
+	total_add(&m->n_unused, part.pool_unused);
+}
+
+/**
+ * @brief Merge a book file by blocks (see book_merge_file: same book as a position after the other).
+ *
+ * The threads decode the positions of the blocks and look for them in the destination, that does not change
+ * meanwhile. Then, between two batches of blocks, each thread adds the missing positions of its own buckets, in the
+ * order of the file.
+ *
+ * @param dest Destination opening book (no position is 'done').
+ * @param file Source file.
+ * @param expected Number of positions of the file.
+ * @param n_added Number of positions added.
+ * @return false if it was not done: the file has to be merged a position after the other (the destination holds the
+ *         same positions as before).
+ */
+static bool book_merge_blocks(Book *dest, const char *file, const unsigned int expected, long long *n_added)
+{
+	BookReader *r = (BookReader*) malloc(sizeof *r);
+	BookMerge *m = (BookMerge*) calloc(1, sizeof *m);
+	size_t room = 0;
+	unsigned long long checked_hash = 0;
+	long long next = real_clock() + 1000;
+	bool wrong;
+	int pass, i;
+
+	*n_added = 0;
+	if (r == NULL || m == NULL) { free(r); free(m); return false; }
+	m->dest = dest;
+	m->n_owners = book_walk_threads();
+	for (pass = 0; pass < 2 && !flag_is_set(&m->wrong); ++pass) {
+		if (pass) {
+			book_grow_buckets(dest, (long long) dest->n_nodes + expected); // the source is valid: prepare the destination
+			merge_hint_start(dest);
+		}
+		if (!book_reader_open(r, file, BOOK_HEADER_SIZE, expected)) { flag_set(&m->wrong); break; }
+		bprint("%s book %s...\r", pass ? "Merging" : "Checking", file);
+		while (!flag_is_set(&m->wrong) && (m->b = book_reader_next(r)) != NULL) {
+			long long n_new = 0;
+
+			if (book_progress_due(&next)) bprint("%s book %s...%u/%u positions\r", pass ? "Merging" : "Checking", file, m->b->first, expected);
+			if (!pass) { // is it a sound book?
+				book_run_each(m->b->n, merge_check, m);
+				continue;
+			}
+			if (m->b->n_positions > room) {
+				free(m->added); free(m->bucket); free(m->hint);
+				room = (size_t) m->b->n_positions + m->b->n_positions / 8;
+				m->added = (Position*) malloc(room * sizeof *m->added);
+				m->bucket = (unsigned int*) malloc(room * sizeof *m->bucket);
+				m->hint = (MergeHint*) malloc(room * sizeof *m->hint);
+				if (m->added == NULL || m->bucket == NULL || m->hint == NULL) { flag_set(&m->wrong); break; }
+			}
+			book_run_each(m->b->n, merge_find, m);
+			for (i = 0; i < m->b->n; ++i) n_new += m->done[i].n_added;
+			if ((long long) dest->n_nodes + n_new > (long long) UINT_MAX) flag_set(&m->wrong);
+			if (flag_is_set(&m->wrong)) break;
+			m->n_new = m->n_unused = 0;
+			book_run_each(m->n_owners, merge_add, m); // (each thread has its own buckets, and its own lists of hints)
+			n_new = (long long) m->n_new;
+			dest->n_nodes += (unsigned int) n_new;
+			dest->stats.n_nodes += n_new;
+			dest->pool_unused += (long long) m->n_unused;
+			*n_added += n_new;
+		}
+		if (!book_reader_close(r)) flag_set(&m->wrong);
+		if (!pass) checked_hash = r->hash;
+		else if (r->hash != checked_hash) flag_set(&m->wrong); // (the file changed between the two readings)
+	}
+	book_reader_close(r); // (if it was not)
+	wrong = flag_is_set(&m->wrong);
+	if (wrong) {
+		if (*n_added) book_remove_done(dest);
+		*n_added = 0;
+	}
+	if (wrong || flag_is_set(&m->no_hint)) merge_hint_free();
+	else merge_hint_sort();
+	free(r);
+	free(m->added); free(m->bucket); free(m->hint);
+	free(m);
+	return !wrong;
+}
+
 /**
  * @brief Merge a book file into the current book without loading it.
  *
@@ -5676,6 +5876,17 @@ bool book_merge_file(Book *dest, const char *file)
 
 	book_clean(dest); // no position of the destination is 'done' at the new epoch
 	merge_hint_free(); // (hints of a merge that was not followed by book_link_parallel)
+	if (expected >= BOOK_BLOCKS_LEAST && book_walk_threads() > 1) { // (with several threads: the same book)
+		ok = book_merge_blocks(dest, file, expected, &n_added);
+		if (ok || !book_file_seek(f, BOOK_HEADER_SIZE)) {
+			fclose(f);
+			if (ok) dest->need_saving = dest->need_saving || n_added > 0;
+			else error("cannot read %s again\n", file);
+			bprint("Merging book %s...%lld positions added\n", file, n_added);
+			return ok;
+		}
+		book_clean(dest);
+	}
 	if (!book_stream_open(&stream, f)) { fclose(f); return false; }
 	merge_hint_start(dest);
 
