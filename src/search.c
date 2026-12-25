@@ -1183,12 +1183,13 @@ void search_check_timeout(Search *search)
 		}
 	}
 
-	if (search_get_state(search) != STOP_TIMEOUT) {
-		t = search_time(master);
-		if (t > master->time.extra) {
-			printf("*** SEARCH STILL RUNNING ? (%d) ***\n", search_get_state(search));
-			search_set_state(search, STOP_TIMEOUT); // (under the lock, as search_stop_all())
-		}
+	// The end of the time is decided above only, with one reading of the clock, for all the searches together. The clock
+	// used to be read again here: when the time ended between the two readings, a slave stopped alone. It gave up its
+	// move, and the next one, while its master went on (for good when the time was extended) and ended the node as if all
+	// the moves had been searched: the hash table kept a wrong bound, up to 100%. A search now only follows the search of
+	// its node, already stopped by the time (one that search_stop_all() has not reached yet, or that PVS_root() stopped).
+	if (search != master && search_get_state(search->parent) == STOP_TIMEOUT && search_get_state(search) != STOP_TIMEOUT) {
+		search_set_state(search, STOP_TIMEOUT); // (under the lock, as search_stop_all())
 	}
 }
 
