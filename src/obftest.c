@@ -418,7 +418,7 @@ bool obf_test(Search *search, const char *obf_file, const char *wrong_file)
 		if (ok == OBF_PARSE_OK) {
 			obf_search(search, &obf, ++n);
 
-			T += search_time(search);
+			T += search->result->time; // (search_time() goes on when the search was stopped by its time)
 			n_nodes += search_count_nodes(search);
 			for (i = 0; i < obf.n_moves; ++i) {
 				if (obf.move[i].x == search->result->move) break;
@@ -611,7 +611,7 @@ void obf_speed(Search *search, const int n)
 		obf.player = ply & 1;
 		board_rand(&obf.board, ply, &r);
 		obf_search(search, &obf, i + 1);
-		T += search_time(search);
+		T += search->result->time; // (search_time() goes on when the search was stopped by its time)
 		n_nodes += search_count_nodes(search);
 	}
 

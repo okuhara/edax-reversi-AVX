@@ -886,7 +886,7 @@ static void lib_obf_speed(Search *search, const int n)
 		board_rand(&obf.board, ply, &r);
 		obf_search(search, &obf, i + 1);
 		if (lib_bench_stopped()) break; // edax_stop: this search was cut (and its time is not valid): the bench ends here
-		T += search_time(search);
+		T += search->result->time; // (search_time() goes on when the search was stopped by its time)
 		n_nodes += search_count_nodes(search);
 
 		lock(&lib_bench.lock);
