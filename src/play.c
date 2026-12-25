@@ -16,6 +16,7 @@
 #include "options.h"
 #include "play.h"
 #include "settings.h"
+#include "ybwc.h"
 
 #include <assert.h>
 #include <ctype.h>

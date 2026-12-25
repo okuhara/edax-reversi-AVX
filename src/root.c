@@ -1159,11 +1159,11 @@ void search_again(Search *search, const int alpha, const int beta, const int sco
 	line_init(&result->pv, search->player);
 
 	first = movelist_is_empty(movelist) ? pass : *movelist_first(movelist);
-	known = (hash_get_from_board(&search->pv_table, &search->board, &found) && found.lower == found.upper && found.move[0] == first.x);
-	first.score = search_bound(search, known ? found.lower : score);
-	search->selectivity = known ? MIN(found.wl.c.selectivity, NO_SELECTIVITY) : 0;
+	known = (hash_get_from_board(&search->pv_table, &search->board, &found) && found.rec.bounds.lower == found.rec.bounds.upper && found.rec.move[0] == first.x);
+	first.score = search_bound(search, known ? found.rec.bounds.lower : score);
+	search->selectivity = known ? MIN(found.draft.c.selectivity, NO_SELECTIVITY) : 0;
 	search->options.verbosity = 0;	// (nothing new: it is not sent)
-	record_best_move(search, &first, SCORE_MIN, SCORE_MAX, known ? MIN(found.wl.c.depth, search->eval.n_empties) : 0, true);
+	record_best_move(search, &first, SCORE_MIN, SCORE_MAX, known ? MIN(found.draft.c.depth, search->eval.n_empties) : 0, true);
 	search->options.verbosity = verbosity;
 	search->selectivity = selectivity;
 

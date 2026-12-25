@@ -27,6 +27,7 @@
 	#include <ws2tcpip.h>
 	#define SHUT_RDWR SD_BOTH
 #else
+	#include <signal.h>
 	#include <unistd.h>
 	#include <sys/socket.h>
 	#include <netdb.h>
@@ -144,6 +145,8 @@ typedef struct GGSClient {
 	GGSEvent event;             /**< ggs event */
 	const char *me;             /**< Edax's name on GGS */
 	bool is_playing;            /**< is Edax playing ? */
+	char playing_id[64];        /**< match id of our latest match ("": none); match_on/off also hold the watched matches */
+	bool send_failed;           /**< a text could not be sent to its end: nothing follows it */
 	long long last_refresh;     /**< date of last refresh */
 	struct {
 		char *cmd;              /**< command */
@@ -858,6 +861,16 @@ static bool ggs_password(Text *text)
 	return strcmp(text->line[0], ": Enter your password.") == 0;
 }
 
+/** The send() or recv() that has just failed was only interrupted: it can be called again. */
+static bool ggs_socket_interrupted(void)
+{
+#ifdef _WIN32
+	return WSAGetLastError() == WSAEINTR;
+#else
+	return errno == EINTR;
+#endif
+}
+
 /**
  * @brief ggs_event_loop
  *
@@ -888,7 +901,7 @@ static void* ggs_event_loop(void *v)
 				*buffer = '\0';
 				event->time = real_clock();
 			unlock(&event->lock);
-		} else { // the connection is closed (or broken)
+		} else if (r == 0 || !ggs_socket_interrupted()) { // the connection is closed (or broken)
 			lock(&event->lock);
 			event->loop = false;
 			unlock(&event->lock);
@@ -1002,6 +1015,28 @@ static void ggs_event_free(GGSEvent *event)
 }
 
 /**
+ * @brief Tell whether a text is a board whose end is still to come.
+ *
+ * The connection keeps the order: the rest of the board comes before anything else, however late (up to now it was given up
+ * after 50 ms: the board was dropped, and its move never played).
+ *
+ * @param text Text.
+ * @return true if the text is the beginning of a board.
+ */
+static bool ggs_board_cut(const Text *text)
+{
+	const char *const first = text->line[0], *const last = text->line[text->n_lines - 1];
+	const bool join = (strncmp(first, "/os: join ", 10) == 0);
+	int n_moves;
+
+	if (!join && strncmp(first, "/os: update ", 12) != 0) return false;
+	if (strcmp(last, "|* to move") != 0 && strcmp(last, "|O to move") != 0) return true;
+	// (a match joined under way holds the first board and its moves before the board: "|<number of moves>" is above them)
+	n_moves = join ? string_to_int(text->line[1] + 1, 0) : 0;
+	return text->n_lines < (!join ? 17 : n_moves > 0 ? n_moves + 30 : 18);
+}
+
+/**
  * @brief ggs_event_peek
  *
  * Check if an event occured. If so copy the GGS input to a text,
@@ -1023,12 +1058,13 @@ static bool ggs_event_peek(GGSEvent *event, Text *text)
 	}
 	// a message ends where the next one starts (a line that does not start with '|'); when everything received
 	// is read, its last lines may still be on the way: it ends when nothing more comes for a while (up to
-	// v4.5.5-nikque.15 it was taken as complete at once, and its next lines as another message)
+	// v4.5.5-nikque.15 it was taken as complete at once, and its next lines as another message). A board that is cut has no
+	// limit: when a packet is lost, its second half is sent again after more than 50 ms.
 	if (!event->loop && !strpbrk(event->buffer, "\r\n")) event->buffer[0] = '\0';
 	if (text->n_lines > 0) {
 		if (!event->loop) ok = true;
 		else if (*event->buffer) ok = (*event->buffer != '|');
-		else ok = (real_clock() - event->time >= 50);
+		else ok = (!ggs_board_cut(text) && real_clock() - event->time >= 50);
 	}
 	unlock(&event->lock);
 
@@ -1054,6 +1090,8 @@ static void ggs_client_free(GGSClient *client) {
  * @brief ggs_client_send_text
  *
  * Send a text to the GGS server. The log, the standard output and the warning of a failure show another text.
+ * A text that cannot be sent to its end closes the connection, as when the server closes it: the main loop reads what has
+ * been received and ends. Nothing is sent after the part of a line, which the next text would have completed.
  *
  * @param client GGS client.
  * @param text Text sent.
@@ -1067,13 +1105,14 @@ static void ggs_client_send_text(GGSClient *client, const char *text, const int 
 	log_send(&ggs_log, "GGS", "%s", shown);
 	printf("GGS< %s", shown);
 	// send() may send a part of the message only: the rest is sent then (up to v4.5.5-nikque.15 it was lost)
-	while (sent < length) {
+	while (!client->send_failed && sent < length) {
 		n = send(client->event.socket, text + sent, length - sent, 0);
-		if (n <= 0) {
-			warn("GGS: cannot send \"%s\"\n", shown);
-			break;
+		if (n > 0) sent += n;
+		else if (n == 0 || !ggs_socket_interrupted()) {
+			warn("GGS: cannot send \"%s\": the connection is closed\n", shown);
+			client->send_failed = true;
+			shutdown(client->event.socket, SHUT_RDWR); // (the thread that reads the server ends)
 		}
-		sent += n;
 	}
 }
 
@@ -1187,6 +1226,8 @@ static void ui_login(UI *ui)
 	ggs_printf("Connecting to GGS...\n");
 	memset(client, 0, sizeof (GGSClient));
 	client->me = options.ggs_login;
+	client->playing_id[0] = '\0';
+	client->send_failed = false;
 	client->loop.cmd = NULL;
 	client->loop.i = 0;
 	client->loop.delay = 0;
@@ -1479,6 +1520,11 @@ void ui_init_ggs(UI *ui) {
 	options.n_task = n_task;
 	log_open(&ggs_log, options.ggs_log_file);
 
+#ifndef _WIN32
+	// a text sent after the server has closed the connection is reported by send(), and the client ends by itself: without
+	// this line the signal ended the process at once, and the book was not saved (Windows has no such signal)
+	signal(SIGPIPE, SIG_IGN);
+#endif
 	ui_login(ui);
 }
 
@@ -1584,6 +1630,7 @@ void ui_loop_ggs(UI *ui) {
 			if (ggs_has_player(client->match_on.player, client->me)) {
 				ggs_printf("[received GGS_MATCH_ON]\n");
 				client->is_playing = true;
+				snprintf(client->playing_id, sizeof client->playing_id, "%s", client->match_on.id);
 				ggs_client_send(client, "tell /os open 0\n" );
 			} else {
 				ggs_printf("[received GGS_WATCH_ON]\n");
@@ -1591,8 +1638,15 @@ void ui_loop_ggs(UI *ui) {
 
 		/* match off */
 		} else if (ggs_match_off(&client->match_off, &text)) {
-			if (ggs_has_player(client->match_off.player, client->me)) {
+			// The end of an earlier match can arrive after the start of the next one: we are still playing then, and nothing of
+			// the current match is to be touched (its games are not stored as finished, no new match is opened)
+			if (ggs_has_player(client->match_off.player, client->me) && client->playing_id[0] && strcmp(client->match_off.id, client->playing_id) != 0) {
+				printf("[match off of %s ignored: playing %s]\n", client->match_off.id, client->playing_id);
+			} else if (ggs_has_player(client->match_off.player, client->me)) {
 				ggs_printf("[received GGS_MATCH_OFF]\n");
+				client->playing_id[0] = '\0';
+				play_stop_pondering(ui->play); // (it went on after a match of random games, until the next match)
+				play_stop_pondering(ui->play + 1);
 
 				// store the game in the opening book (standard game only)
 				if (!client->match_off.match_type.is_rand) {
