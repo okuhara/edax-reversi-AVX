@@ -190,7 +190,7 @@ void hash_free(HashTable *hash_table)
  * @param data Hash data.
  * @return A level.
  */
-inline unsigned int writeable_level(HashData *data)
+inline unsigned int writable_level(HashData *data)
 {
 #ifdef USE_TYPE_PUNING	// HACK
 	return (data->draft.ui);
@@ -206,9 +206,10 @@ inline unsigned int writeable_level(HashData *data)
  * @param hash Hash entry.
  * @return level with the date relative to the hash table date.
  */
-static inline unsigned int entry_level(const HashTable *hash_table, Hash *hash)
+static inline unsigned int writable_level_to_date(const HashTable *hash_table, Hash *hash)
 {
-	return writeable_level(&hash->data) - ((unsigned int)(hash_table->date + 1) << 24);
+	// (uchar)(date + 2) is the oldest (hash_feed may store date 1 while date is 0)
+	return writable_level(&hash->data) - ((unsigned int)(hash_table->date + 2) << 24);
 }
 
 /**
@@ -431,7 +432,7 @@ static Hash* hash_find_locked(const HashTable *hash_table, Hash *hash, const Boa
 	*worst = hash;
 	for (i = 0; i < HASH_N_WAY; ++i, ++hash) {
 		if (board_equal(&hash->board, board)) return hash;
-		if (entry_level(hash_table, *worst) > entry_level(hash_table, hash)) *worst = hash;
+		if (writable_level_to_date(hash_table, *worst) > writable_level_to_date(hash_table, hash)) *worst = hash;
 	}
 	return NULL;
 }

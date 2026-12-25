@@ -324,7 +324,7 @@ int search_get_pv_cost(Search *search)
 	const unsigned long long hash_code = board_get_hash_code(&search->board);
 
 	if ((hash_get(pv_table, &search->board, hash_code, &hash_data) || hash_get(hash_table, &search->board, hash_code, &hash_data) || hash_get(shallow_table, &search->board, hash_code, &hash_data))) {
-		return writeable_level(&hash_data);
+		return writable_level(&hash_data) & 0x00ffffff;	// ignore date, cost is most important
 	}
 	return 0;
 }

@@ -192,7 +192,6 @@ enum {
  *
  * @param movelist movelist.
  * @param board board.
- * @return move number.
  */
 void movelist_get_moves(MoveList *movelist, const Board *board)
 {

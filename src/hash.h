@@ -111,7 +111,7 @@ bool hash_get_from_board(HashTable*, const Board *, HashData *);
 void hash_exclude_move(HashTable*, const Board *, const unsigned long long, const int);
 void hash_copy(const HashTable*, HashTable*);
 void hash_print(const HashData*, FILE*);
-extern unsigned int writeable_level(HashData *data);
+unsigned int writable_level(HashData *);
 
 extern const HashData HASH_DATA_INIT;
 

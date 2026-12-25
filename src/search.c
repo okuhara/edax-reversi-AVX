@@ -750,9 +750,9 @@ void search_clone(Search *search, Search *master)
  */
 void search_cleanup(Search *search)
 {
-	hash_cleanup(&search->hash_table);
-	hash_cleanup(&search->pv_table);
-	hash_cleanup(&search->shallow_table);
+	hash_renew(&search->hash_table);
+	hash_renew(&search->pv_table);
+	hash_renew(&search->shallow_table);
 }
 
 
@@ -1231,19 +1231,22 @@ void search_get_movelist(const Search *search, MoveList *movelist)
 {
 	Move *previous = movelist->move;
 	Move *move = movelist->move + 1;
-	const Board *board = &search->board;
-	unsigned long long moves = board_get_moves(board);
+	vBoard vboard;
+	unsigned long long moves;
 	int x;
 
+	vboard.bb = search->board;
+	moves = vboard_get_moves(vboard);
+	movelist->n_moves = 0;
 	foreach_bit(x, moves) {
-		board_get_move_flip(board, x, move);
+		move->x = x;
+		move->flipped = vboard_flip(vboard, x);
 		move->cost = 0;
 		previous = previous->next = move;
 		++move;
+		++(movelist->n_moves);
 	}
 	previous->next = NULL;
-	movelist->n_moves = move - movelist->move - 1;
-	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
 }
 #endif
 #if 0	// inlined
