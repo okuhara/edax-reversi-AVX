@@ -24,6 +24,9 @@ bool ui_book_save_failed(void);
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 /**
  * @brief Build the path of config.ini next to the executable.
@@ -215,5 +218,16 @@ int main(int argc, char **argv)
 	options_free();
 	if (ui_freed) mm_free(ui); // (else the input thread still uses it: it ends with the process)
 
-	return (solve_failed || ui_book_save_failed()) ? EXIT_FAILURE : EXIT_SUCCESS; // (the book could not be saved at the end: "@save ok=0" was written)
+	const int code = (solve_failed || ui_book_save_failed()) ? EXIT_FAILURE : EXIT_SUCCESS; // (the book could not be saved at the end: "@save ok=0" was written)
+#ifndef _WIN32
+	if (!ui_freed) {
+		// The input thread still waits for a line, with the lock of the standard input: exit() waits for that lock to end the
+		// standard streams (seen with glibc 2.39: after the end of the connection to GGS the process stayed until a line came).
+		// Everything is freed and written here: the streams that were used are written, and the process ends.
+		fflush(stdout);
+		fflush(stderr);
+		_exit(code);
+	}
+#endif
+	return code;
 }
