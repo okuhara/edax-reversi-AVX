@@ -1011,21 +1011,13 @@ static void ba_work_free(BaWork *w)
  */
 static Position* ba_probe(const BaWork *w, const Board *board, unsigned int *index)
 {
-	Board unique;
-	const PositionArray *a;
-	unsigned long long b;
-	int i;
+	BoardProbe b;
+	Position *p;
 
-	board_unique(board, &unique);
-	b = board_get_hash_code(&unique) & (unsigned long long) (w->book->n - 1);
-	a = w->book->array + b;
-	for (i = 0; i < a->n; ++i) {
-		if (board_equal(&a->positions[i].board, &unique)) {
-			*index = ba.index.first[b] + (unsigned int) i;
-			return a->positions + i;
-		}
-	}
-	return NULL;
+	board_probe_start(&b, w->book, board);
+	p = board_probe_end(&b);
+	if (p) *index = ba.index.first[b.array - w->book->array] + (unsigned int) (p - b.array->positions);
+	return p;
 }
 
 static void ba_todo_reset(BaTodo *t, const bool keep)
@@ -1543,34 +1535,21 @@ static inline bool ba_bit_set(volatile unsigned int *bits, const unsigned int i)
 /** Positions looked for together: their places in the book are asked for (prefetch) before they are read. */
 #define BA_PROBE_BATCH 64
 
-typedef struct BaProbe {
-	Board unique;
-	unsigned long long bucket;
-} BaProbe;
-
 /** @brief Look for a batch of positions (see BA_PROBE_BATCH) and keep those not reached yet. */
-static void ba_reach_batch(BaReachThread *t, BaProbe *probe, const int n)
+static void ba_reach_batch(BaReachThread *t, const BoardProbe *probe, const int n)
 {
 	const Book *book = t->w->book;
-	int i, j;
+	int i;
 
-	for (i = 0; i < n; ++i) { // (the arrays of the buckets are in memory: ask for their positions)
-		const PositionArray *a = book->array + probe[i].bucket;
-		const char *s = (const char*) a->positions, *e = s + (size_t) a->n * sizeof (Position);
-		for (s -= (uintptr_t) s & 63; s < e; s += 64) PREFETCH(s); // (every cache line of the positions, the last one too)
-	}
+	for (i = 0; i < n; ++i) board_probe_fetch(probe + i); // (the arrays of the buckets are in memory: ask for their positions)
 	for (i = 0; i < n; ++i) {
-		const PositionArray *a = book->array + probe[i].bucket;
-		for (j = 0; j < a->n; ++j) {
-			if (board_equal(&a->positions[j].board, &probe[i].unique)) {
-				const unsigned int ci = ba.index.first[probe[i].bucket] + (unsigned int) j;
-				if (ba_bit_set(t->bits, ci)) {
-					Position *child = a->positions + j;
-					++t->n;
-					++t->hist[child->level];
-					if (!ba_list_push(&t->next, (long long) (intptr_t) child)) t->oom = true;
-				}
-				break;
+		Position *child = board_probe_end(probe + i);
+		if (child) {
+			const unsigned int ci = ba.index.first[probe[i].array - book->array] + (unsigned int) (child - probe[i].array->positions);
+			if (ba_bit_set(t->bits, ci)) {
+				++t->n;
+				++t->hist[child->level];
+				if (!ba_list_push(&t->next, (long long) (intptr_t) child)) t->oom = true;
 			}
 		}
 	}
@@ -1580,7 +1559,7 @@ static void* ba_reach_run(void *v)
 {
 	BaReachThread *t = (BaReachThread*) v;
 	const Book *book = t->w->book;
-	BaProbe probe[BA_PROBE_BATCH + MAX_MOVE];
+	BoardProbe probe[BA_PROBE_BATCH + MAX_MOVE];
 	long long k;
 	int n = 0;
 
@@ -1590,10 +1569,7 @@ static void* ba_reach_run(void *v)
 		foreach_link(l, p) {
 			Board target;
 			board_next(&p->board, l->move, &target);
-			board_unique(&target, &probe[n].unique);
-			probe[n].bucket = board_get_hash_code(&probe[n].unique) & (unsigned long long) (book->n - 1);
-			PREFETCH(book->array + probe[n].bucket);
-			++n;
+			board_probe_start(probe + n++, book, &target);
 		}
 		if (n >= BA_PROBE_BATCH) { ba_reach_batch(t, probe, n); n = 0; }
 	}
@@ -2379,8 +2355,10 @@ typedef struct BaThread {
 /** @return the unterminated lines of a position (counted by book negamax: a transposition is counted by each line). */
 static unsigned long long ba_lines(const Book *book, const Position *p)
 {
-	(void) book;
-	return p->n_lines;
+	GameStats c;
+
+	position_get_counts(p, book, &c);
+	return c.n_lines;
 }
 
 /** @brief Write the line of a move: its book value, and its stage when with_stage. */
@@ -3492,8 +3470,8 @@ static void ba_find_keep(BaFind *f, const unsigned int v, const BaFBest *x)
 
 /** A next position to look for in the book. */
 typedef struct BaFProbe {
-	Board next, unique;
-	unsigned long long bucket;
+	Board next;
+	BoardProbe probe;
 	unsigned int u;             /**< node it comes from */
 	int x;                      /**< move */
 } BaFProbe;
@@ -3503,24 +3481,18 @@ typedef struct BaFProbe {
  * order; keep the costs of those in the book.
  * @return false if memory is exhausted (or there are too many positions).
  */
-static bool ba_find_batch(BaFind *f, const Book *book, const BaFProbe *probe, const int n)
+static bool ba_find_batch(BaFind *f, const BaFProbe *probe, const int n)
 {
-	int i, j, k;
+	int i, k;
 
-	for (i = 0; i < n; ++i) {
-		const PositionArray *a = book->array + probe[i].bucket;
-		const char *s = (const char*) a->positions, *e = s + (size_t) a->n * sizeof (Position);
-		for (s -= (uintptr_t) s & 63; s < e; s += 64) PREFETCH(s);
-	}
+	for (i = 0; i < n; ++i) board_probe_fetch(&probe[i].probe);
 	for (i = 0; i < n; ++i) {
 		const BaFProbe *b = probe + i;
-		const PositionArray *a = book->array + b->bucket;
-		const Position *q = NULL;
+		const Position *q = board_probe_end(&b->probe);
 		const unsigned int u = b->u;
 		const int color = f->node[u].color;
 		unsigned int c;
 
-		for (j = 0; j < a->n; ++j) if (board_equal(&a->positions[j].board, &b->unique)) { q = a->positions + j; break; }
 		if (q == NULL) continue;
 		c = ba_find_get(f, &b->next, !color);
 		if (c == UINT_MAX) {
@@ -3629,17 +3601,15 @@ static int ba_findline(BaJob *job, const BaParams *prm)
 					board_next(&board, b->x, &b->next);
 				}
 				b->u = u;
-				board_unique(&b->next, &b->unique);
-				b->bucket = board_get_hash_code(&b->unique) & (unsigned long long) (job->book->n - 1);
-				PREFETCH(job->book->array + b->bucket);
+				board_probe_start(&b->probe, job->book, &b->next);
 				++n;
 			}
 			if (n >= BA_PROBE_BATCH) {
-				if (!ba_find_batch(&f, job->book, probe, n)) goto end;
+				if (!ba_find_batch(&f, probe, n)) goto end;
 				n = 0;
 			}
 		}
-		if (n && !ba_find_batch(&f, job->book, probe, n)) goto end; // (the next layer needs every cost of this one)
+		if (n && !ba_find_batch(&f, probe, n)) goto end; // (the next layer needs every cost of this one)
 	}
 
 	v = ba_find_get(&f, &prm->target, prm->target_color);
@@ -3918,33 +3888,19 @@ static long long ba_reduce_walk(BaWork *w, Position *root, const unsigned int ro
 static int ba_children(const BaWork *w, const Position *p, Position **child, unsigned int *ci)
 {
 	const Book *book = w->book;
-	BaProbe probe[256];
+	BoardProbe probe[256];
 	const Link *l;
-	int n = 0, i, j;
+	int n = 0, i;
 
 	foreach_link(l, p) {
 		Board target;
 		board_next(&p->board, l->move, &target);
-		board_unique(&target, &probe[n].unique);
-		probe[n].bucket = board_get_hash_code(&probe[n].unique) & (unsigned long long) (book->n - 1);
-		PREFETCH(book->array + probe[n].bucket);
-		++n;
+		board_probe_start(probe + n++, book, &target);
 	}
+	for (i = 0; i < n; ++i) board_probe_fetch(probe + i);
 	for (i = 0; i < n; ++i) {
-		const PositionArray *a = book->array + probe[i].bucket;
-		const char *s = (const char*) a->positions, *e = s + (size_t) a->n * sizeof (Position);
-		for (s -= (uintptr_t) s & 63; s < e; s += 64) PREFETCH(s);
-	}
-	for (i = 0; i < n; ++i) {
-		const PositionArray *a = book->array + probe[i].bucket;
-		child[i] = NULL;
-		for (j = 0; j < a->n; ++j) {
-			if (board_equal(&a->positions[j].board, &probe[i].unique)) {
-				child[i] = a->positions + j;
-				ci[i] = ba.index.first[probe[i].bucket] + (unsigned int) j;
-				break;
-			}
-		}
+		child[i] = board_probe_end(probe + i);
+		if (child[i]) ci[i] = ba.index.first[probe[i].array - book->array] + (unsigned int) (child[i] - probe[i].array->positions);
 	}
 	return n;
 }
@@ -4379,38 +4335,46 @@ static int ba_reducecount(BaJob *job, const BaParams *prm)
 
 static int ba_reduce_x, ba_reduce_y; /**< loss limits of book reduce (read by the tasks of book_reduce_edge_range) */
 
+static void reduce_edge_start(BookTask *task, const Position *p, const int b, const int k, ChildProbe *c)
+{
+	const Book *book = task->book;
+	const int v = book->visit[book->visit_first[b] + (unsigned int) k];
+	const Link *l;
+
+	if (v == 0) return; // not walked
+	foreach_link(l, p) {
+		const int e = p->score.value - l->score;
+		if (0 <= e && e <= ba_reduce_x && v - 1 + e <= ba_reduce_y) {
+			Board target;
+			board_next(&p->board, l->move, &target);
+			if (board_count_empties(&target) >= book->options.n_empties && !board_is_game_over(&target)) continue; // (walked: marked by the walk)
+			if (c->n < MAX_MOVE) child_probe_add(c, book, &target, l->move);
+		}
+	}
+}
+
+static void reduce_edge_use(BookTask *task, Position *p, const int b, const int k, const ChildProbe *c)
+{
+	const Book *book = task->book;
+	int i;
+
+	(void) p; (void) b; (void) k;
+	for (i = 0; i < c->n; ++i) {
+		Position *child = board_probe_end(c->probe + i);
+		if (child) { // (another task may mark it too)
+			unsigned char s;
+			do {
+				s = atomic_load_uchar(&child->state);
+				if (position_state_is(s, book, POSITION_TODO)) break;
+			} while (!atomic_cas_uchar(&child->state, s, position_state_set(s, book->epoch, POSITION_TODO)));
+		}
+	}
+}
+
 /** @brief Mark the positions that the walked positions of a range of buckets keep without walking them (book reduce). */
 static void book_reduce_edge_range(BookTask *task)
 {
-	Book *book = task->book;
-	int b, k;
-
-	for (b = task->first; b < task->last; ++b) {
-		PositionArray *a = book->array + b;
-		for (k = 0; k < a->n; ++k) {
-			Position *p = a->positions + k;
-			const int v = book->visit[book->visit_first[b] + (unsigned int) k];
-			Link *l;
-			if (v == 0) continue; // not walked
-			foreach_link(l, p) {
-				const int e = p->score.value - l->score;
-				if (0 <= e && e <= ba_reduce_x && v - 1 + e <= ba_reduce_y) {
-					Board target;
-					Position *child;
-					board_next(&p->board, l->move, &target);
-					if (board_count_empties(&target) >= book->options.n_empties && !board_is_game_over(&target)) continue; // (walked: marked by the walk)
-					child = book_probe(book, &target);
-					if (child) { // (another task may mark it too)
-						unsigned char s;
-						do {
-							s = atomic_load_uchar(&child->state);
-							if (position_state_is(s, book, POSITION_TODO)) break;
-						} while (!atomic_cas_uchar(&child->state, s, position_state_set(s, book->epoch, POSITION_TODO)));
-					}
-				}
-			}
-		}
-	}
+	book_walk_children(task, reduce_edge_start, reduce_edge_use);
 }
 
 /**
@@ -4463,6 +4427,11 @@ static bool book_reduce_counted(Book *book, const Position *root, const int move
 		}
 	}
 	return true;
+}
+
+static bool position_kept_by_reduce(Position *p, const Book *book)
+{
+	return position_is_todo(p, book);
 }
 
 /**
@@ -4526,7 +4495,7 @@ bool book_reduce(Book *book, const Board *board, const int move_loss, const int 
 	}
 
 	bprint("Book reduce %d %d: remove...\r", move_loss, total_loss);
-	book_remove_unmarked(book);
+	book_remove_unless(book, position_kept_by_reduce);
 	free(book->todo_list.item); // (the places of the positions have changed: the memory of the list of an earlier command goes)
 	book->todo_list.item = NULL;
 	book->todo_list.size = 0;

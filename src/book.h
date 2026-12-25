@@ -45,6 +45,7 @@ typedef struct Book {
 	void *pool;                  /**< positions stored at load time (see book_load) */
 	long long pool_size;         /**< number of positions the pool can hold */
 	long long pool_unused;       /**< places of the pool no longer used (see book_pool_reclaim) */
+	struct BookCounts *counts;   /**< game counts that do not fit in their positions (see position_get_counts), NULL if there are none */
 	int n;
 	unsigned int n_nodes;       /**< position count (saved as a 32-bit unsigned count) */
 	bool need_saving;

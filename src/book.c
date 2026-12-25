@@ -129,8 +129,155 @@ static inline bool link_is_bad(const Link *link)
 	return link->score == -SCORE_INF;
 }
 
-/** Number of links stored inside the Position itself (99% of positions of a large book). */
-#define POSITION_INLINE_LINKS 4
+#include "book_run.h"
+
+/** Number of links stored inside the Position itself (93% of the positions of a book of 520 million). */
+#define POSITION_INLINE_LINKS 2
+
+/*
+ * Store of the links that do not fit in their position.
+ *
+ * A position keeps the place of its block (33 bits: a number of units of 8 bytes, 64 GB) instead of a pointer. The size of
+ * the block follows from the number of links: 4, 8, 16... links. The blocks are taken from chunks, that never move.
+ * Each thread takes its blocks from one of the shards (free blocks, and a chunk of its own), so the threads that read
+ * a book do not wait for each other; a block may be given back to another shard than the one it came from. All the
+ * chunks are released when no block is used any more (see link_store_release).
+ */
+#define LINK_CHUNK_BITS 15                       /**< units in a chunk (256 KB) */
+#define LINK_CHUNK_UNITS (1u << LINK_CHUNK_BITS)
+#define LINK_CHUNKS (1u << (33 - LINK_CHUNK_BITS))
+#define LINK_CLASSES 7                           /**< sizes of the blocks: 1, 2, 4... 64 units (256 links) */
+#define LINK_SHARDS 64
+
+typedef unsigned long long LinkBlock;            /**< place of a block (0: none) */
+
+typedef struct LinkShard {
+	BookLock busy;
+	LinkBlock next, end;                     /**< units of the chunk of the shard not given yet */
+	LinkBlock free_block[LINK_CLASSES];      /**< first free block of each size (0: none). A free block holds the place of the next one */
+	long long n_used;                        /**< blocks given by the shard minus blocks given back to it */
+	char other[40];                          /**< (two threads do not write in the same cache line) */
+} LinkShard;
+
+static unsigned long long *link_chunk[LINK_CHUNKS];
+static unsigned int link_n_chunk = 0;            /**< (under link_chunk_busy) */
+static BookLock link_chunk_busy = 0;
+static LinkShard link_shard[LINK_SHARDS];
+
+/** @return the links of a block. */
+static inline Link* link_store_at(const LinkBlock block)
+{
+	return (Link*) (link_chunk[block >> LINK_CHUNK_BITS] + (block & (LINK_CHUNK_UNITS - 1)));
+}
+
+/** @return the size of the block of n links: 1 << size units. */
+static inline int link_store_class(const int n)
+{
+	return n > 4 ? bit_width((unsigned int) (n - 1) >> 2) : 0;
+}
+
+/** @brief Take the shard of this thread (locked). */
+static LinkShard* link_shard_lock(void)
+{
+	static volatile int n_thread = 0;
+	static BOOK_PER_THREAD int self = 0;
+
+	if (self == 0) self = 1 + (atomic_add_int(&n_thread, 1) & (LINK_SHARDS - 1));
+	book_lock(&link_shard[self - 1].busy);
+	return link_shard + self - 1;
+}
+
+/** @brief Add a block to the free blocks of a shard (locked). */
+static inline void link_shard_put(LinkShard *s, const LinkBlock block, const int size)
+{
+	memcpy(link_store_at(block), s->free_block + size, sizeof *s->free_block);
+	s->free_block[size] = block;
+}
+
+/** @brief Add units to the free blocks of a shard (locked): blocks as large as they can be, from the largest one. */
+static void link_shard_put_units(LinkShard *s, LinkBlock first, const LinkBlock end)
+{
+	while (first < end) {
+		const int size = MIN(LINK_CLASSES, bit_width((unsigned int) (end - first))) - 1;
+		link_shard_put(s, first, size);
+		first += 1ULL << size;
+	}
+}
+
+/**
+ * @brief Take a block for n links.
+ * @return the block, 0 if the memory is exhausted.
+ */
+static LinkBlock link_store_new(const int n)
+{
+	const int size = link_store_class(n);
+	const unsigned int units = 1u << size;
+	LinkShard *s = link_shard_lock();
+	LinkBlock block = s->free_block[size];
+
+	if (block) {
+		memcpy(s->free_block + size, link_store_at(block), sizeof *s->free_block);
+	} else {
+		if (s->end - s->next < units) { // another chunk
+			unsigned long long *chunk = (unsigned long long*) malloc(LINK_CHUNK_UNITS * sizeof *chunk);
+			unsigned int k = LINK_CHUNKS;
+			if (chunk) {
+				book_lock(&link_chunk_busy);
+				if (link_n_chunk < LINK_CHUNKS) link_chunk[k = link_n_chunk++] = chunk;
+				book_unlock(&link_chunk_busy);
+				if (k == LINK_CHUNKS) free(chunk);
+			}
+			if (k == LINK_CHUNKS) { book_unlock(&s->busy); return 0; }
+			link_shard_put_units(s, s->next, s->end);
+			s->next = ((LinkBlock) k << LINK_CHUNK_BITS) + (k == 0); // (0 is no block)
+			s->end = (LinkBlock) (k + 1) << LINK_CHUNK_BITS;
+		}
+		block = s->next;
+		s->next += units;
+	}
+	++s->n_used;
+	book_unlock(&s->busy);
+	return block;
+}
+
+/** @brief Give back the block of n links. */
+static void link_store_free(const LinkBlock block, const int n)
+{
+	LinkShard *s = link_shard_lock();
+	link_shard_put(s, block, link_store_class(n));
+	--s->n_used;
+	book_unlock(&s->busy);
+}
+
+/** @brief Make the block of n links the one of fewer links, in place: the units no longer used are given back. */
+static void link_store_trim(const LinkBlock block, const int n, const int fewer)
+{
+	const int size = link_store_class(n), kept = link_store_class(fewer);
+	if (kept < size) {
+		LinkShard *s = link_shard_lock();
+		link_shard_put_units(s, block + (1ULL << kept), block + (1ULL << size));
+		book_unlock(&s->busy);
+	}
+}
+
+/** @brief Give back the memory of the store if none of its blocks is used. */
+static void link_store_release(void)
+{
+	long long n_used = 0;
+	int i;
+
+	for (i = 0; i < LINK_SHARDS; ++i) book_lock(&link_shard[i].busy);
+	for (i = 0; i < LINK_SHARDS; ++i) n_used += link_shard[i].n_used;
+	if (n_used == 0) {
+		while (link_n_chunk > 0) { free(link_chunk[--link_n_chunk]); link_chunk[link_n_chunk] = NULL; }
+		for (i = 0; i < LINK_SHARDS; ++i) {
+			link_shard[i].next = link_shard[i].end = 0;
+			memset(link_shard[i].free_block, 0, sizeof link_shard[i].free_block);
+			link_shard[i].n_used = 0;
+		}
+	}
+	for (i = 0; i < LINK_SHARDS; ++i) book_unlock(&link_shard[i].busy);
+}
 
 /** Type of the bit-fields of a Position (one byte: GCC and Clang take an unsigned char as an extension of C99). */
 #if defined(__GNUC__)
@@ -146,24 +293,22 @@ static inline bool link_is_bad(const Link *link)
 typedef struct Position {
 	Board board;               /**< (unique) board */
 	union {
-		Link *array;           /**< heap array, used when n_link > POSITION_INLINE_LINKS */
+		unsigned int block;    /**< block of the store of links, used when n_link > POSITION_INLINE_LINKS (its low 32 bits: see position_block) */
 		Link in[POSITION_INLINE_LINKS]; /**< in-place storage for up to POSITION_INLINE_LINKS links */
 	} links;                   /**< linking moves (use position_links()) */
-	unsigned int n_wins;       /**< game win count */
-	unsigned int n_draws;      /**< game draw count */
-	unsigned int n_losses;     /**< game loss count */
-	unsigned int n_lines;      /**< unterminated line count */
+	unsigned char count[4];    /**< game win, draw and loss counts, unterminated line count (see position_get_counts) */
 	struct {
 		signed char value, lower, upper;
 	} score;                   /**< Position value & bounds (saved as 16-bit values; see score_char()) */
 	Link leaf;                 /**< best remaining move */
-	unsigned char n_link;      /**< linking moves number */
+	POSITION_BITS n_link : 7;  /**< linking moves number (a position read from a file has MAX_MOVE of them at most, then one for each move) */
+	POSITION_BITS block_high : 1; /**< highest bit of the block of the links */
 	POSITION_BITS level : 6;   /**< search level (0 to 60) */
 	POSITION_BITS marks : 2;   /**< progress marks of book correct and book leaf recalculate (see below) */
 	unsigned char state;       /**< book epoch and done/todo flags (see below) */
-} Position;                    /* 48 bytes on 64-bit targets (56 in v4.5.5-nikque.4, 64 before) */
+} Position;                    /* 32 bytes (48 on 64-bit targets up to v4.5.5-nikque.37, 56 in v4.5.5-nikque.4, 64 before) */
 
-typedef char position_size_check[(sizeof (void*) != 8 || sizeof (Position) == 48) ? 1 : -1];
+typedef char position_size_check[sizeof (Position) == 32 ? 1 : -1];
 
 /*
  * Progress marks. book correct marks each solved position that it has searched again, and book leaf
@@ -176,6 +321,250 @@ typedef char position_size_check[(sizeof (void*) != 8 || sizeof (Position) == 48
 #define POSITION_MARK_CORRECTED 1    /**< book correct: this solved position was searched again */
 #define POSITION_MARK_RECALCULATED 2 /**< book leaf recalculate: the leaf of this position was searched again */
 #define POSITION_LEVEL_BITS 0x3f     /**< bits of the level in the saved byte (the marks are above) */
+
+/*
+ * Game counts of a position.
+ *
+ * A position holds its 4 counts (wins, draws, losses, unterminated lines) on 8 bits each. When one of them
+ * does not fit (above 254: 1% of the positions of a book of 520 million), the 4 counts are kept on 32 bits
+ * in the tables of the book (book->counts), and the 8-bit counts of the position are all POSITION_COUNTS_IN_TABLE.
+ * The key of the table is the (unique) board: a position keeps its entry when it moves inside the book.
+ * The entry goes with the position when it leaves the book (book_remove_at) or when its counts start again
+ * from 0 (position_fix).
+ * The book file keeps the 4 counts on 32 bits (see position_decode and position_encode).
+ * The counts of a position are not read while they are written: the parallel negamax reads the counts of a
+ * child once the child is done (negamax_walk_step).
+ */
+
+/** 8-bit counts of a position whose counts are in the table of its book. */
+#define POSITION_COUNTS_IN_TABLE 0xFF
+
+/** Tables of the counts of a book: the threads that read or write the counts of different boards seldom wait for each other. */
+#define BOOK_COUNTS_TABLES 256
+
+/** The counts of a board: at least one of them is above 254 (an entry whose counts are all 0 is free). */
+typedef struct CountsEntry {
+	Board board;
+	unsigned int count[4];
+} CountsEntry;
+
+/** A table of counts: the entry of a board is the first one with it from its place on (open addressing). */
+typedef struct CountsTable {
+	CountsEntry *entry;
+	unsigned int n, size;      /**< entries used, entries (a power of 2, or 0) */
+} CountsTable;
+
+/** Counts of the positions of a book that do not fit 8 bits (each one in the table of its board: see book_counts_lock). */
+typedef struct BookCounts {
+	CountsTable table[BOOK_COUNTS_TABLES];
+} BookCounts;
+
+/** Locks of the tables of counts (one for the same table of every book). */
+static struct { BookLock busy; char other[60]; } book_counts_busy[BOOK_COUNTS_TABLES];
+static BookLock book_counts_new = 0; /**< to make the tables of a book */
+
+/** @return the table of a board, from its hash code. */
+static inline unsigned int counts_table_of(const unsigned long long code)
+{
+	return (unsigned int) (code >> 48) % BOOK_COUNTS_TABLES;
+}
+
+static inline bool counts_entry_is_free(const CountsEntry *e)
+{
+	return (e->count[0] | e->count[1] | e->count[2] | e->count[3]) == 0;
+}
+
+/** @return the first place where the entry of a board may be. */
+static inline unsigned int counts_place(const unsigned long long code, const unsigned int size)
+{
+	return (unsigned int) (code ^ code >> 32) * 0x9E3779B1u >> 7 & (size - 1);
+}
+
+/** @return the entry of a board, or the free one where it would be (the table must not be empty). */
+static CountsEntry* counts_find(const CountsTable *t, const Board *board, const unsigned long long code)
+{
+	unsigned int i = counts_place(code, t->size);
+	while (!counts_entry_is_free(t->entry + i) && !board_equal(&t->entry[i].board, board)) i = (i + 1) & (t->size - 1);
+	return t->entry + i;
+}
+
+/** @return true if the counts of a position are in the table of its book. */
+static inline bool position_counts_in_table(const Position *position)
+{
+	return position->count[0] == POSITION_COUNTS_IN_TABLE;
+}
+
+/**
+ * @brief Keep the counts of a board in the table of a book.
+ * @param book Opening book.
+ * @param board Unique board.
+ * @param n Counts (wins, draws, losses, lines).
+ */
+static void book_counts_put(Book *book, const Board *board, const unsigned int n[4])
+{
+	const unsigned long long code = board_get_hash_code(board);
+	const unsigned int k = counts_table_of(code);
+	BookCounts *counts = (BookCounts*) atomic_load_pointer((void *const *) &book->counts);
+	CountsTable *t;
+	CountsEntry *e;
+
+	if (counts == NULL) { // (never the first one for a thread that reads the counts of a position in the table)
+		book_lock(&book_counts_new);
+		counts = book->counts;
+		if (counts == NULL) {
+			counts = (BookCounts*) calloc(1, sizeof *counts);
+			if (counts == NULL) fatal_error("cannot allocate the table of counts\n");
+			atomic_store_pointer((void**) &book->counts, counts);
+		}
+		book_unlock(&book_counts_new);
+	}
+	t = counts->table + k;
+	book_lock(&book_counts_busy[k].busy);
+	if ((unsigned long long) (t->n + 1) * 4 > (unsigned long long) t->size * 3) { // a larger table
+		CountsTable larger;
+		unsigned int i;
+		larger.n = t->n;
+		larger.size = t->size ? 2 * t->size : 16;
+		larger.entry = (CountsEntry*) calloc(larger.size, sizeof *larger.entry);
+		if (larger.entry == NULL) fatal_error("cannot allocate the table of counts\n");
+		for (i = 0; i < t->size; ++i) {
+			if (!counts_entry_is_free(t->entry + i)) *counts_find(&larger, &t->entry[i].board, board_get_hash_code(&t->entry[i].board)) = t->entry[i];
+		}
+		free(t->entry);
+		*t = larger;
+	}
+	e = counts_find(t, board, code);
+	if (counts_entry_is_free(e)) { e->board = *board; ++t->n; }
+	memcpy(e->count, n, sizeof e->count);
+	book_unlock(&book_counts_busy[k].busy);
+}
+
+/**
+ * @brief Remove the counts of a board from the table of a book.
+ * @param book Opening book.
+ * @param board Unique board.
+ */
+static void book_counts_erase(Book *book, const Board *board)
+{
+	const unsigned long long code = board_get_hash_code(board);
+	const unsigned int k = counts_table_of(code);
+	CountsTable *t;
+
+	if (book->counts == NULL) return;
+	t = book->counts->table + k;
+	book_lock(&book_counts_busy[k].busy);
+	if (t->size) {
+		CountsEntry *e = counts_find(t, board, code);
+		if (!counts_entry_is_free(e)) { // the entries after it that would no longer be found take its place
+			const unsigned int mask = t->size - 1;
+			unsigned int hole = (unsigned int) (e - t->entry), i = hole;
+			for (;;) {
+				unsigned int place;
+				i = (i + 1) & mask;
+				if (counts_entry_is_free(t->entry + i)) break;
+				place = counts_place(board_get_hash_code(&t->entry[i].board), t->size);
+				if (((i - place) & mask) >= ((i - hole) & mask)) { t->entry[hole] = t->entry[i]; hole = i; }
+			}
+			memset(t->entry + hole, 0, sizeof *t->entry);
+			--t->n;
+		}
+	}
+	book_unlock(&book_counts_busy[k].busy);
+}
+
+/**
+ * @brief Memory of the table of counts of a book.
+ * @param book Opening book.
+ * @return size in bytes.
+ */
+static unsigned long long book_counts_memory(const Book *book)
+{
+	unsigned long long n = 0;
+	int i;
+	if (book->counts == NULL) return 0;
+	for (i = 0; i < BOOK_COUNTS_TABLES; ++i) n += book->counts->table[i].size;
+	return n * sizeof (CountsEntry);
+}
+
+/** @brief Release the counts of the positions of a book. */
+static void book_counts_free(Book *book)
+{
+	int i;
+	if (book->counts) for (i = 0; i < BOOK_COUNTS_TABLES; ++i) free(book->counts->table[i].entry);
+	free(book->counts);
+	book->counts = NULL;
+}
+
+/**
+ * @brief Counts of a position.
+ * @param position Position of the book.
+ * @param book Opening book.
+ * @param n Counts (wins, draws, losses, lines).
+ */
+static void position_get_counts_n(const Position *position, const Book *book, unsigned int n[4])
+{
+	int i;
+
+	if (position_counts_in_table(position)) {
+		const unsigned long long code = board_get_hash_code(&position->board);
+		const unsigned int k = counts_table_of(code);
+		const CountsEntry *e = NULL;
+		if (book->counts == NULL) fatal_error("the game counts of a position are missing\n");
+		book_lock(&book_counts_busy[k].busy);
+		if (book->counts->table[k].size) e = counts_find(book->counts->table + k, &position->board, code);
+		if (e == NULL || counts_entry_is_free(e)) fatal_error("the game counts of a position are missing\n");
+		memcpy(n, e->count, sizeof e->count);
+		book_unlock(&book_counts_busy[k].busy);
+	} else {
+		for (i = 0; i < 4; ++i) n[i] = position->count[i];
+	}
+}
+
+/**
+ * @brief Counts of a position, as game statistics.
+ * @param position Position of the book.
+ * @param book Opening book.
+ * @param stat Counts.
+ */
+static void position_get_counts(const Position *position, const Book *book, GameStats *stat)
+{
+	unsigned int n[4];
+	position_get_counts_n(position, book, n);
+	stat->n_wins = n[0]; stat->n_draws = n[1]; stat->n_losses = n[2]; stat->n_lines = n[3];
+}
+
+/**
+ * @brief Set the counts of a position (each one up to UINT_MAX).
+ * @param position Position of the book.
+ * @param book Opening book.
+ * @param n Counts (wins, draws, losses, lines).
+ */
+static void position_set_counts_n(Position *position, Book *book, const unsigned int n[4])
+{
+	int i;
+
+	if (n[0] < POSITION_COUNTS_IN_TABLE && n[1] < POSITION_COUNTS_IN_TABLE && n[2] < POSITION_COUNTS_IN_TABLE && n[3] < POSITION_COUNTS_IN_TABLE) {
+		if (position_counts_in_table(position)) book_counts_erase(book, &position->board);
+		for (i = 0; i < 4; ++i) position->count[i] = (unsigned char) n[i];
+	} else {
+		book_counts_put(book, &position->board, n);
+		for (i = 0; i < 4; ++i) position->count[i] = POSITION_COUNTS_IN_TABLE;
+	}
+}
+
+/**
+ * @brief Set the counts of a position from game statistics (each one up to UINT_MAX).
+ * @param position Position of the book.
+ * @param book Opening book.
+ * @param stat Counts.
+ */
+static void position_set_counts(Position *position, Book *book, const GameStats *stat)
+{
+	unsigned int n[4];
+	n[0] = (unsigned int) MIN(UINT_MAX, stat->n_wins); n[1] = (unsigned int) MIN(UINT_MAX, stat->n_draws);
+	n[2] = (unsigned int) MIN(UINT_MAX, stat->n_losses); n[3] = (unsigned int) MIN(UINT_MAX, stat->n_lines);
+	position_set_counts_n(position, book, n);
+}
 
 /*
  * The state of a position holds the book epoch at which its done/todo flags were set, so that
@@ -225,7 +614,198 @@ static inline signed char score_char(const int score)
 }
 
 /** @brief linking moves of a position, wherever they are stored. */
-#define position_links(p) ((p)->n_link > POSITION_INLINE_LINKS ? (p)->links.array : (p)->links.in)
+#define position_links(p) ((p)->n_link > POSITION_INLINE_LINKS ? link_store_at(position_block(p)) : (p)->links.in)
+
+/** @return the block of the links of a position that has more than POSITION_INLINE_LINKS of them. */
+static inline LinkBlock position_block(const Position *p)
+{
+	return (LinkBlock) p->block_high << 32 | p->links.block;
+}
+
+/** @brief Give a position the block of its links (0: they are in the position). */
+static inline void position_set_block(Position *p, const LinkBlock block)
+{
+	p->links.block = (unsigned int) block;
+	p->block_high = (unsigned char) (block >> 32 & 1);
+}
+
+/** Tags of a bucket (see PositionArray): 20, or 24 with pointers of 32 bits. */
+#define POSITION_TAGS ((int) (32 - sizeof (void*) - sizeof (int)))
+
+/**
+ * @brief An array with positions (a bucket of the book).
+ *
+ * The positions are in the pool of the book filled at load time (in_pool), or in a block of their own, that has
+ * room for position_array_capacity(n) positions at least; the array moves from the pool to its own block when it grows.
+ *
+ * The first positions have a tag: 8 bits of the hash code of their board, that do not choose the bucket. Looking for
+ * a board reads the tags first (they are in the cache line of the array), and only the positions with its tag: a board
+ * that is not in the book is known to be missing without reading any position, most of the time. The buckets of a large
+ * book hold 8 to 16 positions in average: the positions without a tag (after the first POSITION_TAGS) are few.
+ */
+typedef struct PositionArray {
+	Position *positions;
+	signed int n : 31;
+	unsigned int in_pool : 1;
+	unsigned char tag[32 - sizeof (void*) - sizeof (int)];
+} PositionArray;                /* 32 bytes, aligned (see position_arrays_new) */
+
+typedef char position_array_size_check[sizeof (PositionArray) == 32 ? 1 : -1];
+
+/** @return the tag of a board, from its hash code. */
+static inline unsigned char position_tag(const unsigned long long code)
+{
+	return (unsigned char) (code >> 56);
+}
+
+/** @brief Set the tags of the positions of an array, from one of them to the last one (after they moved). */
+static inline void position_array_set_tags(PositionArray *a, const int first)
+{
+	const int n = MIN((int) a->n, POSITION_TAGS);
+	int i;
+	for (i = first; i < n; ++i) a->tag[i] = position_tag(board_get_hash_code(&a->positions[i].board));
+}
+
+/** @return the positions of an array that have a tag, among those that have one: a bit for each. */
+BOOK_INLINE unsigned int position_array_tagged(const PositionArray *a, const unsigned char tag)
+{
+	const int n = a->n;
+	const unsigned int in_use = (1u << (n < POSITION_TAGS ? n : POSITION_TAGS)) - 1;
+#ifdef hasSSE2
+	const __m128i *v = (const __m128i*) a;
+	const __m128i t = _mm_set1_epi8((char) tag);
+	const unsigned int m = (unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_load_si128(v), t))
+		| (unsigned int) _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_load_si128(v + 1), t)) << 16;
+	return (m >> offsetof(PositionArray, tag)) & in_use;
+#else
+	unsigned int m = 0;
+	int i;
+	for (i = 0; i < POSITION_TAGS; ++i) m |= (unsigned int) (a->tag[i] == tag) << i;
+	return m & in_use;
+#endif
+}
+
+/**
+ * @brief Find a board in an array.
+ * @param a Positions' array.
+ * @param board Unique board.
+ * @param tag Its tag.
+ * @return the index of its position, -1 if it is not there.
+ */
+BOOK_INLINE int position_array_find(const PositionArray *a, const Board *board, const unsigned char tag)
+{
+	const int n = a->n;
+	unsigned int m = position_array_tagged(a, tag);
+	int i;
+
+	for (; m; m &= m - 1) {
+		i = lowest_bit(m);
+		if (board_equal(&a->positions[i].board, board)) return i;
+	}
+	for (i = POSITION_TAGS; i < n; ++i) if (board_equal(&a->positions[i].board, board)) return i;
+	return -1;
+}
+
+/**
+ * @brief Find a position in the array.
+ *
+ * @param a Positions' array.
+ * @param board Unique board to find in the array.
+ * @return a position containg the board or NULL is no position is found.
+ */
+static inline Position* position_array_probe(const PositionArray *a, const Board *board)
+{
+	const int i = position_array_find(a, board, position_tag(board_get_hash_code(board)));
+	return i < 0 ? NULL : a->positions + i;
+}
+
+/** @brief Ask for the memory of the positions of an array that finding a board will read (the array itself must be readable). */
+BOOK_INLINE void position_array_prefetch(const PositionArray *a, const unsigned char tag)
+{
+	const Position *p = a->positions;
+	unsigned int m = position_array_tagged(a, tag);
+	int i;
+	for (; m; m &= m - 1) PREFETCH(p + lowest_bit(m));
+	for (i = POSITION_TAGS; i < (int) a->n; i += 64 / (int) sizeof (Position)) PREFETCH(p + i);
+}
+
+/** @brief Array of the positions with the hash code of a board (unique board). */
+static inline PositionArray* book_array(const Book *book, const Board *unique)
+{
+	return book->array + (board_get_hash_code(unique) & (unsigned long long) (book->n - 1));
+}
+
+/*
+ * A board looked for in the book, in three steps: the positions of a large book are anywhere in memory, and each
+ * step but the last one asks for the memory (prefetch) that the next one reads. The boards that are looked for
+ * together (the children of a position, or those of several positions) are all given to a step before the next one:
+ * the processor reads their memory at the same time, instead of waiting for each one in turn.
+ */
+typedef struct BoardProbe {
+	Board unique;
+	PositionArray *array;
+	unsigned char tag;
+} BoardProbe;
+
+/** @brief First step: from any orientation of the board, ask for its bucket. */
+BOOK_INLINE void board_probe_start(BoardProbe *b, const Book *book, const Board *board)
+{
+	unsigned long long code;
+	board_unique(board, &b->unique);
+	code = board_get_hash_code(&b->unique);
+	b->array = book->array + (code & (unsigned long long) (book->n - 1));
+	b->tag = position_tag(code);
+	PREFETCH(b->array);
+}
+
+/** @brief Second step: ask for the position. */
+BOOK_INLINE void board_probe_fetch(const BoardProbe *b)
+{
+	position_array_prefetch(b->array, b->tag);
+}
+
+/** @brief Last step. @return the position of the board, or NULL if it is not in the book. */
+BOOK_INLINE Position* board_probe_end(const BoardProbe *b)
+{
+	const int i = position_array_find(b->array, &b->unique, b->tag);
+	return i < 0 ? NULL : b->array->positions + i;
+}
+
+/** What the threads that sum something over the positions of a book share. */
+typedef struct BookSum {
+	const Book *book;
+	long long (*f)(Position*, const void*);
+	const void *data;
+	BookTotal sum;
+} BookSum;
+
+static void book_sum_range(void *v, const int first, const int last)
+{
+	BookSum *s = (BookSum*) v;
+	const PositionArray *a;
+	Position *p;
+	long long n = 0;
+
+	for (a = s->book->array + first; a < s->book->array + last; ++a) {
+		for (p = a->positions; p < a->positions + a->n; ++p) n += s->f(p, s->data);
+	}
+	total_add(&s->sum, n);
+}
+
+/**
+ * @brief Sum of f(p, data) for all the positions of a book (f may change the position p, and nothing else).
+ */
+static long long book_sum(const Book *book, long long (*f)(Position*, const void*), const void *data)
+{
+	BookSum s;
+
+	s.book = book;
+	s.f = f;
+	s.data = data;
+	s.sum = 0;
+	book_run_buckets(book, book_sum_range, &s);
+	return (long long) s.sum;
+}
 
 static Position* book_probe(const Book*, const Board*);
 static int book_add(Book*, const Position*);
@@ -248,21 +828,23 @@ static bool book_game_boards(Book*, const Game*, const bool);
  */
 static bool position_set_links(Position *position, const Link *links, const int n)
 {
-	Link *array = NULL;
+	const int old = position->n_link;
 
 	if (n > POSITION_INLINE_LINKS) {
-		if (position->n_link >= n) { // the array of the position is large enough
-			memcpy(position->links.array, links, sizeof (Link) * n);
-			position->n_link = (unsigned char) n;
-			return true;
+		if (old >= n) { // the block of the position is large enough
+			link_store_trim(position_block(position), old, n);
+		} else {
+			const LinkBlock block = link_store_new(n);
+			if (block == 0) return false;
+			if (old > POSITION_INLINE_LINKS) link_store_free(position_block(position), old);
+			position_set_block(position, block);
 		}
-		array = (Link*) malloc(sizeof (Link) * n);
-		if (array == NULL) return false;
-		memcpy(array, links, sizeof (Link) * n);
+		memcpy(link_store_at(position_block(position)), links, sizeof (Link) * n);
+	} else {
+		if (old > POSITION_INLINE_LINKS) link_store_free(position_block(position), old);
+		position_set_block(position, 0);
+		if (n > 0) memcpy(position->links.in, links, sizeof (Link) * n);
 	}
-	if (position->n_link > POSITION_INLINE_LINKS) free(position->links.array);
-	position->links.array = array;
-	if (array == NULL && n > 0) memcpy(position->links.in, links, sizeof (Link) * n);
 	position->n_link = (unsigned char) n;
 	return true;
 }
@@ -408,9 +990,9 @@ static void position_init(Position *position)
 	position->board.player = position->board.opponent = 0;
 
 	position->leaf = BAD_LINK;
-	position->links.array = NULL;
+	position_set_block(position, 0);
 
-	position->n_wins = position->n_draws = position->n_losses = position->n_lines = 0;
+	position->count[0] = position->count[1] = position->count[2] = position->count[3] = 0;
 	position->score.value = position->score.lower = -SCORE_INF;
 	position->score.upper = +SCORE_INF;
 
@@ -460,7 +1042,7 @@ static void position_merge(Position *dest, const Position *src)
  */
 static void position_free(Position *position)
 {
-	if (position->n_link > POSITION_INLINE_LINKS) free(position->links.array);
+	if (position->n_link > POSITION_INLINE_LINKS) link_store_free(position_block(position), position->n_link);
 }
 
 /**
@@ -471,20 +1053,60 @@ static void position_free(Position *position)
  * field costs ~15 stdio calls per position (about 10 billion calls for a
  * 650 million position book), so records are packed into a large buffer.
  */
+/** @brief Mix the bits of a 64-bit value (the last step of splitmix64). */
+static inline unsigned long long hash_mix(unsigned long long x)
+{
+	x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
+	x ^= x >> 27; x *= 0x94d049bb133111ebULL;
+	return x ^ (x >> 31);
+}
+
+/**
+ * @brief Mix bytes of a book file into a hash (book_merge_file: the positions of the second reading must be the ones
+ * checked by the first).
+ *
+ * @param b Bytes.
+ * @param n Number of bytes.
+ * @param h Hash so far.
+ * @return the new hash.
+ */
+static unsigned long long record_hash(const unsigned char *b, size_t n, unsigned long long h)
+{
+	unsigned long long x;
+
+	h ^= n;
+	for (; n >= 8; b += 8, n -= 8) {
+		memcpy(&x, b, 8);
+		h = (h ^ x) * 0x9e3779b97f4a7c15ULL;
+		h ^= h >> 32;
+	}
+	x = 0;
+	memcpy(&x, b, n);
+	return hash_mix(h ^ x);
+}
+
+/** Bytes of a book file before its first position: edax, book, version, release, date, settings, number of positions. */
+#define BOOK_HEADER_SIZE ((long long) (4 + 4 + 1 + 1 + sizeof ((Book*) NULL)->date + sizeof ((Book*) NULL)->options + sizeof ((Book*) NULL)->n_nodes))
+
 typedef struct BookStream {
 	FILE *f;
 	unsigned char *buffer;
 	size_t size, n, pos;
+	unsigned long long hash;       /**< hash of the positions read, if hashed is set (see record_hash) */
+	bool hashed;
 } BookStream;
 
 #define BOOK_STREAM_SIZE (16u << 20)
 #define POSITION_FIXED_SIZE 40
+#define POSITION_RECORD_SIZE(n_link) (POSITION_FIXED_SIZE + sizeof (Link) * ((n_link) + 1)) /**< bytes of a position with its links and its leaf */
 
 static bool book_stream_open(BookStream *s, FILE *f)
 {
 	s->f = f;
 	s->size = BOOK_STREAM_SIZE;
 	s->n = s->pos = 0;
+	s->hash = 0;
+	s->hashed = false;
 	s->buffer = (unsigned char*) malloc(s->size);
 	return s->buffer != NULL;
 }
@@ -558,35 +1180,27 @@ static bool position_board_is_sound(const Board *board)
 }
 
 /**
- * @brief Read a position.
+ * @brief Decode a position of a book file.
  *
- * @param position Position to read in.
- * @param s Input stream.
- * @return true on success.
+ * @param position Position (out).
+ * @param h Its record, whole.
+ * @param book Book that will hold the position: it keeps the counts too large for the position
+ *             (see position_get_counts). NULL: the counts are not kept (0).
+ * @return the end of the record; NULL if it is not the one of a position, or if the links cannot be allocated.
  */
-static bool position_read(Position *position, BookStream *s)
+static const unsigned char* position_decode(Position *position, const unsigned char *h, Book *book)
 {
-	unsigned char record[POSITION_FIXED_SIZE + sizeof (Link) * 256]; // the largest record: 255 links and the leaf
-	const unsigned char *h;
-	const Link *links;
-	int n_link;
+	const int n_link = h[38];
+	const Link *links = (const Link*) (h + POSITION_FIXED_SIZE); // (two bytes, of one each)
 
-	if (s->n - s->pos >= sizeof record) { // the whole record is in the buffer: it is read there
-		h = s->buffer + s->pos;
-		n_link = h[38];
-		s->pos += POSITION_FIXED_SIZE + sizeof (Link) * (n_link + 1);
-	} else {
-		if (!book_stream_read(s, record, POSITION_FIXED_SIZE)) return false;
-		n_link = record[38];
-		if (!book_stream_read(s, record + POSITION_FIXED_SIZE, sizeof (Link) * (n_link + 1))) return false;
-		h = record;
-	}
 	memcpy(&position->board.player, h, 8);
 	memcpy(&position->board.opponent, h + 8, 8);
-	memcpy(&position->n_wins, h + 16, 4);
-	memcpy(&position->n_draws, h + 20, 4);
-	memcpy(&position->n_losses, h + 24, 4);
-	memcpy(&position->n_lines, h + 28, 4);
+	position->count[0] = position->count[1] = position->count[2] = position->count[3] = 0;
+	if (book) {
+		unsigned int n[4];
+		memcpy(n, h + 16, 16);
+		position_set_counts_n(position, book, n);
+	}
 	{
 		short value, lower, upper;
 		memcpy(&value, h + 32, 2);
@@ -601,20 +1215,43 @@ static bool position_read(Position *position, BookStream *s)
 
 	position->state = 0;
 
-	links = (const Link*) (h + POSITION_FIXED_SIZE); // (two bytes, of one each)
 	position->leaf = links[n_link];
 	// a damaged file (or one of another tool): more moves than a position has, a level above 60 (an index of
 	// LEVEL[][]), a move that is no square: the book is not loaded (the lists of moves and the tables would be
 	// read or written out of bounds)
-	if (!position_board_is_sound(&position->board) || !position_read_is_sound(n_link, links, &position->leaf, position->level)) return false;
+	if (!position_board_is_sound(&position->board) || !position_read_is_sound(n_link, links, &position->leaf, position->level)) return NULL;
 
 	position->n_link = 0;
 	if (!position_set_links(position, links, n_link)) {
 		error("cannot allocate opening book position's moves\n");
-		return false;
+		return NULL;
 	}
 
-	return true;
+	return h + POSITION_RECORD_SIZE(n_link);
+}
+
+/**
+ * @brief Read a position.
+ *
+ * @param position Position to read in.
+ * @param s Input stream.
+ * @param book Book that will hold the position (see position_decode).
+ */
+static bool position_read(Position *position, BookStream *s, Book *book)
+{
+	unsigned char record[POSITION_RECORD_SIZE(255)]; // the largest record
+	const unsigned char *h;
+
+	if (s->n - s->pos >= sizeof record) { // the whole record is in the buffer: it is read there
+		h = s->buffer + s->pos;
+		s->pos += POSITION_RECORD_SIZE(h[38]);
+	} else {
+		if (!book_stream_read(s, record, POSITION_FIXED_SIZE)) return false;
+		if (!book_stream_read(s, record + POSITION_FIXED_SIZE, POSITION_RECORD_SIZE(record[38]) - POSITION_FIXED_SIZE)) return false;
+		h = record;
+	}
+	if (s->hashed) s->hash = record_hash(h, POSITION_RECORD_SIZE(h[38]), s->hash);
+	return position_decode(position, h, book) != NULL;
 }
 
 /**
@@ -683,23 +1320,22 @@ static int position_import(Position *position, FILE *f, const bool verbose, int 
 }
 
 /**
- * @brief Write a position.
+ * @brief Encode a position.
  *
  * @param position position to write out.
- * @param f output stream.
- * @return true on success.
+ * @param book Book of the position (for its counts).
+ * @param h Where to put it.
+ * @return the size of the record.
  */
-static bool position_write(const Position *position, BookStream *s)
+static size_t position_encode(const Position *position, const Book *book, unsigned char *h)
 {
-	unsigned char h[POSITION_FIXED_SIZE + 2 * 257];
 	const int n = position->n_link;
+	unsigned int counts[4];
 
 	memcpy(h, &position->board.player, 8);
 	memcpy(h + 8, &position->board.opponent, 8);
-	memcpy(h + 16, &position->n_wins, 4);
-	memcpy(h + 20, &position->n_draws, 4);
-	memcpy(h + 24, &position->n_losses, 4);
-	memcpy(h + 28, &position->n_lines, 4);
+	position_get_counts_n(position, book, counts);
+	memcpy(h + 16, counts, 16);
 	{
 		const short value = position->score.value, lower = position->score.lower, upper = position->score.upper;
 		memcpy(h + 32, &value, 2);
@@ -711,7 +1347,15 @@ static bool position_write(const Position *position, BookStream *s)
 	if (n) memcpy(h + POSITION_FIXED_SIZE, position_links(position), sizeof (Link) * n);
 	memcpy(h + POSITION_FIXED_SIZE + sizeof (Link) * n, &position->leaf, sizeof (Link));
 
-	return book_stream_write(s, h, POSITION_FIXED_SIZE + sizeof (Link) * (n + 1));
+	return POSITION_RECORD_SIZE(n);
+}
+
+/** @brief Write a position. */
+static bool position_write(const Position *position, const Book *book, BookStream *s)
+{
+	unsigned char h[POSITION_RECORD_SIZE(255)];
+
+	return book_stream_write(s, h, position_encode(position, book, h));
 }
 
 /**
@@ -929,18 +1573,17 @@ static int position_add_link(Position *position, const Link *link)
 	if (last < POSITION_INLINE_LINKS) {
 		position->links.in[last] = *link;
 	} else {
-		if (last == POSITION_INLINE_LINKS) { // move the in-place links to the heap
-			l = (Link*) malloc(sizeof (Link) * (last + 1));
-			if (l) memcpy(l, position->links.in, sizeof (Link) * last);
-		} else {
-			l = (Link*) realloc(position->links.array, sizeof (Link) * (last + 1));
+		if (last == POSITION_INLINE_LINKS || link_store_class(last) < link_store_class(last + 1)) { // a (larger) block
+			const LinkBlock block = link_store_new(last + 1);
+			if (block == 0) {
+				error("cannot allocate opening book position's moves\n");
+				return LINK_FAILED;
+			}
+			memcpy(link_store_at(block), position_links(position), sizeof (Link) * last);
+			if (last > POSITION_INLINE_LINKS) link_store_free(position_block(position), last);
+			position_set_block(position, block);
 		}
-		if (l == NULL) {
-			error("cannot allocate opening book position's moves\n");
-			return LINK_FAILED;
-		}
-		l[last] = *link;
-		position->links.array = l;
+		link_store_at(position_block(position))[last] = *link;
 	}
 	++position->n_link;
 
@@ -1250,7 +1893,7 @@ static int position_negamax(Position *position, Book *book)
 	unsigned int old_counts[4];
 
 	if (!position_is_done(position, book)) {
-		GameStats stat = {0,0,0,0};
+		GameStats stat = {0,0,0,0}, c;
 		const int n_empties = board_count_empties(&position->board);
 		const int search_depth = LEVEL[position->level][n_empties].depth;
 		const int bias = (search_depth & 1) - (n_empties & 1); // error adjustment when search depth parity differs from the number of empties parity
@@ -1258,7 +1901,7 @@ static int position_negamax(Position *position, Book *book)
 		position_set_done(position, book);
 
 		old_value = position->score.value; old_lower = position->score.lower; old_upper = position->score.upper;
-		old_counts[0] = position->n_wins; old_counts[1] = position->n_draws; old_counts[2] = position->n_losses; old_counts[3] = position->n_lines;
+		position_get_counts_n(position, book, old_counts);
 		position->score.value = position->score.lower = position->score.upper = -SCORE_INF;
 
 		if (position->leaf.score > -SCORE_INF) {
@@ -1293,16 +1936,14 @@ static int position_negamax(Position *position, Book *book)
 			if (-child->score.upper > position->score.lower) position->score.lower = -child->score.upper;
 			if (-child->score.lower > position->score.upper) position->score.upper = -child->score.lower;
 
-			stat.n_wins += child->n_losses;
-			stat.n_draws += child->n_draws;
-			stat.n_losses += child->n_wins;
-			stat.n_lines += child->n_lines;
+			position_get_counts(child, book, &c);
+			stat.n_wins += c.n_losses;
+			stat.n_draws += c.n_draws;
+			stat.n_losses += c.n_wins;
+			stat.n_lines += c.n_lines;
 		}
 
-		position->n_wins = (unsigned int) MIN(UINT_MAX, stat.n_wins);
-		position->n_draws = (unsigned int) MIN(UINT_MAX, stat.n_draws);
-		position->n_losses = (unsigned int) MIN(UINT_MAX, stat.n_losses);
-		position->n_lines = (unsigned int) MIN(UINT_MAX, stat.n_lines);
+		position_set_counts(position, book, &stat);
 		if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper
 			|| old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 			|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) book->need_saving = true;
@@ -1321,71 +1962,9 @@ static int position_negamax(Position *position, Book *book)
  * the others help by walking its children and then wait for it. Links always go
  * to a position with fewer empties (or to the passed position, that cannot pass
  * back), so waiting cannot deadlock (the links of a damaged book that do not are
- * not followed: see negamax_link_target).
+ * not followed: see negamax_link_probe).
  */
 #define NEGAMAX_MAX_LINKS 64
-
-#if defined(_MSC_VER)
-#include <intrin.h>
-static inline bool atomic_cas_uchar(unsigned char *p, const unsigned char from, const unsigned char to)
-{
-	return (unsigned char) _InterlockedCompareExchange8((volatile char*) p, (char) to, (char) from) == from;
-}
-#if defined(_M_X64) || defined(_M_IX86)
-// x86 loads/stores already have acquire/release ordering: only stop the compiler
-static inline unsigned char atomic_load_uchar(const unsigned char *p)
-{
-	const unsigned char v = *(volatile const unsigned char*) p;
-	_ReadWriteBarrier();
-	return v;
-}
-static inline void atomic_store_uchar(unsigned char *p, const unsigned char v)
-{
-	_ReadWriteBarrier();
-	*(volatile unsigned char*) p = v;
-}
-#else // ARM64: use interlocked (full barrier) operations
-static inline unsigned char atomic_load_uchar(const unsigned char *p)
-{
-	return (unsigned char) _InterlockedOr8((volatile char*) p, 0);
-}
-static inline void atomic_store_uchar(unsigned char *p, const unsigned char v)
-{
-	_InterlockedExchange8((volatile char*) p, (char) v);
-}
-#endif
-#else
-static inline bool atomic_cas_uchar(unsigned char *p, unsigned char from, const unsigned char to)
-{
-	return __atomic_compare_exchange_n(p, &from, to, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-}
-static inline unsigned char atomic_load_uchar(const unsigned char *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
-static inline void atomic_store_uchar(unsigned char *p, const unsigned char v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
-#endif
-
-/**
- * @brief Wait a moment for another thread: a pause of the processor, and at every 64th call
- * the turn is given to another thread.
- *
- * @param spin Count of the calls (kept by the caller: 0 before the first call).
- */
-static inline void book_spin_wait(int *spin)
-{
-	if (++*spin < 64) {
-#if defined(_M_X64) || defined(_M_IX86)
-		_mm_pause();
-#elif defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__))
-		__builtin_ia32_pause(); // same as _mm_pause(), also without SSE headers (-march=i386)
-#endif
-	} else {
-		*spin = 0;
-#ifdef _WIN32
-		Sleep(0);
-#else
-		sched_yield();
-#endif
-	}
-}
 
 /**
  * @brief Compute the negamaxed values of a position from its (already negamaxed) children.
@@ -1397,7 +1976,7 @@ static inline void book_spin_wait(int *spin)
 static bool position_negamax_compute(Position *position, Book *book, Position **children)
 {
 	bool changed = false;
-	GameStats stat = {0,0,0,0};
+	GameStats stat = {0,0,0,0}, c;
 	const int n_empties = board_count_empties(&position->board);
 	const int search_depth = LEVEL[position->level][n_empties].depth;
 	const int bias = (search_depth & 1) - (n_empties & 1);
@@ -1405,7 +1984,8 @@ static bool position_negamax_compute(Position *position, Book *book, Position **
 	int i;
 
 	const int old_value = position->score.value, old_lower = position->score.lower, old_upper = position->score.upper;
-	const unsigned int old_counts[4] = {position->n_wins, position->n_draws, position->n_losses, position->n_lines};
+	unsigned int old_counts[4];
+	position_get_counts_n(position, book, old_counts);
 	position->score.value = position->score.lower = position->score.upper = -SCORE_INF;
 
 	if (position->leaf.score > -SCORE_INF) {
@@ -1436,61 +2016,20 @@ static bool position_negamax_compute(Position *position, Book *book, Position **
 		if (-child->score.upper > position->score.lower) position->score.lower = -child->score.upper;
 		if (-child->score.lower > position->score.upper) position->score.upper = -child->score.lower;
 
-		stat.n_wins += child->n_losses;
-		stat.n_draws += child->n_draws;
-		stat.n_losses += child->n_wins;
-		stat.n_lines += child->n_lines;
+		position_get_counts(child, book, &c);
+		stat.n_wins += c.n_losses;
+		stat.n_draws += c.n_draws;
+		stat.n_losses += c.n_wins;
+		stat.n_lines += c.n_lines;
 	}
 
-	position->n_wins = (unsigned int) MIN(UINT_MAX, stat.n_wins);
-	position->n_draws = (unsigned int) MIN(UINT_MAX, stat.n_draws);
-	position->n_losses = (unsigned int) MIN(UINT_MAX, stat.n_losses);
-	position->n_lines = (unsigned int) MIN(UINT_MAX, stat.n_lines);
+	position_set_counts(position, book, &stat);
 	if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper
 		|| old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 		|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) changed = true;
 	return changed;
 }
 
-struct PositionArray;
-static struct PositionArray* book_array(const Book*, const Board*);
-static void position_array_prefetch(const struct PositionArray*);
-static Position* position_array_probe(struct PositionArray*, const Board*);
-
-#ifdef BOOK_TEST_NEGAMAX_NO_PREFETCH // (test builds: the lookup of v4.5.5-nikque.9, one child after the other)
-/**
- * @brief Position that a link leads to, for the parallel negamax.
- *
- * The threads walk the links without marking where they are, and wait for each other: a link of a
- * damaged book that leads back to its own position, or to a position above it (a pass that is not
- * one, a move on an occupied square), would be walked without end (stack overflow), where
- * position_negamax() stops at the positions that it has already seen. So only the links that make the
- * game progress are followed: a move that adds a disc, or the pass of a player who cannot move to a
- * player who can. Every link of a valid book is one of them.
- *
- * @param position Position.
- * @param link Link of the position.
- * @param book Opening book.
- * @return the position, or NULL if it is not in the book or if the link is not followed.
- */
-static Position* negamax_link_target(const Position *position, const Link *link, const Book *book)
-{
-	const Board *board = &position->board;
-	Board target;
-
-	if (link->move <= H8) {
-		board_next(board, link->move, &target);
-		if (bit_count(target.player | target.opponent) <= bit_count(board->player | board->opponent)) return NULL;
-	} else if (link->move == PASS) {
-		if (can_move(board->player, board->opponent) || !can_move(board->opponent, board->player)) return NULL;
-		target.player = board->opponent;
-		target.opponent = board->player;
-	} else {
-		return NULL;
-	}
-	return book_probe(book, &target);
-}
-#else
 /**
  * @brief Where the position that a link leads to is looked for, for the parallel negamax.
  *
@@ -1504,74 +2043,150 @@ static Position* negamax_link_target(const Position *position, const Link *link,
  * @param position Position.
  * @param link Link of the position.
  * @param book Opening book.
- * @param unique Board to look for (output).
- * @return the array of positions to search for this board, or NULL if the link is not followed.
+ * @param probe Board looked for (output: its first step is done, see BoardProbe).
+ * @return false if the link is not followed.
  */
-static struct PositionArray* negamax_link_array(const Position *position, const Link *link, const Book *book, Board *unique)
+static bool negamax_link_probe(const Position *position, const Link *link, const Book *book, BoardProbe *probe)
 {
 	const Board *board = &position->board;
 	Board target;
 
 	if (link->move <= H8) {
 		board_next(board, link->move, &target);
-		if (bit_count(target.player | target.opponent) <= bit_count(board->player | board->opponent)) return NULL;
+		if (bit_count(target.player | target.opponent) <= bit_count(board->player | board->opponent)) return false;
 	} else if (link->move == PASS) {
-		if (can_move(board->player, board->opponent) || !can_move(board->opponent, board->player)) return NULL;
+		if (can_move(board->player, board->opponent) || !can_move(board->opponent, board->player)) return false;
 		target.player = board->opponent;
 		target.opponent = board->player;
 	} else {
-		return NULL;
+		return false;
 	}
-	board_unique(&target, unique);
-	return book_array(book, unique);
+	board_probe_start(probe, book, &target);
+	return true;
 }
-#endif
 
-static void position_negamax_parallel(Position *position, Book *book, const int id, bool *changed)
+/*
+ * A walk of the parallel negamax, cut at each wait for the memory.
+ *
+ * A walk goes down from the root and computes the positions that it is the first to reach (it claims them), once
+ * those after them are done. The positions are anywhere in memory, and most of them have one link: a walk waits for
+ * the memory at each position (its bucket, then the position), whatever is asked for ahead. So each thread does several
+ * walks in turn: where a walk asks for memory, the thread goes on with the next one.
+ *
+ * A walk that comes to a position claimed by another one only goes through it if many positions may be left there to
+ * claim (it is near the root, or many lines go through it: its counts are in the table); else it leaves it to the other
+ * walk. A walk only waits for positions deeper than all those it claimed: two walks never wait for each other. A walk
+ * that is over starts again from the root, until the root is done.
+ */
+#ifndef NEGAMAX_WALKS
+#define NEGAMAX_WALKS 8          /**< walks of a thread */
+#endif
+#define NEGAMAX_MAX_DEPTH 128    /**< more than the longest line: 60 moves, and a pass before each one */
+#define NEGAMAX_NEAR 10          /**< positions of a line that are near the root */
+
+typedef struct NegamaxFrame {
+	Position *position;
+	Position **children;
+	int n, first, i;         /**< links; child looked at first (another one for each walk, to spread the work); children looked at (twice each) */
+	bool own;                /**< the walk claimed the position */
+} NegamaxFrame;
+
+typedef struct NegamaxWalk {
+	NegamaxFrame frame[NEGAMAX_MAX_DEPTH];
+	Position *child[NEGAMAX_MAX_LINKS * 8 + NEGAMAX_MAX_DEPTH * 34]; /**< children of the positions of the line, one after the other */
+	BoardProbe probe[NEGAMAX_MAX_LINKS];
+	int depth;               /**< positions in the line; 0: the walk is over */
+	enum { WALK_ENTER, WALK_FETCH, WALK_CHILDREN, WALK_NEXT } step;
+	unsigned int id;         /**< chooses the child looked at first */
+	bool claimed;            /**< it claimed a position since its start */
+} NegamaxWalk;
+
+/** @brief Start a walk from a position. */
+static void negamax_walk_start(NegamaxWalk *w, Position *root, const unsigned int id)
+{
+	w->id = id * 0x9E3779B1u;
+	w->depth = 1;
+	w->step = WALK_ENTER;
+	w->claimed = false;
+	w->frame[0].position = root;
+}
+
+/**
+ * @brief Go on with a walk until it has to wait (for the memory, or for a position that another walk computes) or is over.
+ * @param w Walk.
+ * @param book Opening book.
+ * @param changed Set to true if a score or a count changed.
+ * @return false if the walk waits for another walk.
+ */
+static bool negamax_walk_step(NegamaxWalk *w, Book *book, bool *changed)
 {
 	const unsigned char done = book->epoch | POSITION_DONE, busy = book->epoch | POSITION_BUSY;
-	const unsigned char d = atomic_load_uchar(&position->state);
-	Position *children[NEGAMAX_MAX_LINKS];
-	const Link *l;
-	int i, n, first;
-	bool own;
 
-	if (d == done) return;
-	own = (d != busy && atomic_cas_uchar(&position->state, d, busy));
+	for (;;) {
+		NegamaxFrame *f = w->frame + w->depth - 1;
+		Position *position = f->position;
+		int i;
 
-	n = position->n_link;
-	if (n > NEGAMAX_MAX_LINKS) fatal_error("too many links\n");
-	l = position_links(position);
-#ifndef BOOK_TEST_NEGAMAX_NO_PREFETCH
-	{
-		// the children are anywhere in memory: ask for all of them (the arrays, then their positions) before
-		// reading the first one, instead of waiting for each one in turn.
-		struct PositionArray *array[NEGAMAX_MAX_LINKS];
-		Board unique[NEGAMAX_MAX_LINKS];
-
-		for (i = 0; i < n; ++i) {
-			array[i] = negamax_link_array(position, l + i, book, unique + i);
-			if (array[i]) PREFETCH(array[i]);
+		switch (w->step) {
+		case WALK_ENTER: {
+			const unsigned char d = atomic_load_uchar(&position->state);
+			const Link *l;
+			if (d == done) break;
+			f->own = (d != busy && atomic_cas_uchar(&position->state, d, busy));
+			if (f->own) w->claimed = true;
+			else if (w->depth > NEGAMAX_NEAR && !position_counts_in_table(position)) break;
+			f->n = position->n_link;
+			f->i = 0;
+			if (f->n > NEGAMAX_MAX_LINKS) fatal_error("too many links\n");
+			if (f->n == 0) { w->step = WALK_NEXT; continue; }
+			f->first = (int) (((w->id ^ (unsigned int) board_get_hash_code(&position->board)) * 0x9E3779B1u >> 16) % (unsigned int) f->n);
+			f->children = w->depth > 1 ? f[-1].children + f[-1].n : w->child;
+			if (f->children + f->n > w->child + sizeof w->child / sizeof *w->child || w->depth == NEGAMAX_MAX_DEPTH) fatal_error("too many links\n");
+			l = position_links(position);
+			for (i = 0; i < f->n; ++i) if (!negamax_link_probe(position, l + i, book, w->probe + i)) w->probe[i].array = NULL;
+			w->step = WALK_FETCH;
+			return true;
 		}
-		for (i = 0; i < n; ++i) if (array[i]) position_array_prefetch(array[i]);
-		for (i = 0; i < n; ++i) children[i] = array[i] ? position_array_probe(array[i], unique + i) : NULL;
-	}
-#else
-	for (i = 0; i < n; ++i) children[i] = negamax_link_target(position, l + i, book);
-#endif
-	// threads start with different children to spread the work
-	first = n ? (id * 7 + board_count_empties(&position->board)) % n : 0;
-	for (i = 0; i < n; ++i) {
-		Position *child = children[(first + i) % n];
-		if (child && atomic_load_uchar(&child->state) != done) position_negamax_parallel(child, book, id, changed);
-	}
+		case WALK_FETCH:
+			for (i = 0; i < f->n; ++i) if (w->probe[i].array) board_probe_fetch(w->probe + i);
+			w->step = WALK_CHILDREN;
+			return true;
 
-	if (own) {
-		if (position_negamax_compute(position, book, children)) *changed = true;
-		atomic_store_uchar(&position->state, done);
-	} else {
-		int spin = 0;
-		while (atomic_load_uchar(&position->state) != done) book_spin_wait(&spin);
+		case WALK_CHILDREN:
+			for (i = 0; i < f->n; ++i) {
+				Position *child = w->probe[i].array ? board_probe_end(w->probe + i) : NULL;
+				f->children[i] = child;
+				if (child && child->n_link > POSITION_INLINE_LINKS) PREFETCH(position_links(child));
+			}
+			w->step = WALK_NEXT;
+			continue;
+
+		case WALK_NEXT: {
+			Position *child = NULL;
+			for (; f->i < 2 * f->n && child == NULL; ++f->i) { // the children that no walk claimed, then those claimed by another one
+				Position *c = f->children[(f->first + f->i) % f->n];
+				if (c) {
+					const unsigned char d = atomic_load_uchar(&c->state);
+					if (d != done && (d != busy || (f->i >= f->n && (w->depth < NEGAMAX_NEAR || position_counts_in_table(c))))) child = c;
+				}
+			}
+			if (child) {
+				++w->depth;
+				f[1].position = child;
+				w->step = WALK_ENTER;
+				continue;
+			}
+			if (f->own) {
+				for (i = 0; i < f->n; ++i) if (f->children[i] && atomic_load_uchar(&f->children[i]->state) != done) return false;
+				if (position_negamax_compute(position, book, f->children)) *changed = true;
+				atomic_store_uchar(&position->state, done);
+			}
+			break;
+		}
+		}
+		// back to the position before
+		if (--w->depth == 0) return true;
+		w->step = WALK_NEXT;
 	}
 }
 
@@ -1585,7 +2200,28 @@ typedef struct NegamaxWorker {
 static void* negamax_worker(void *v)
 {
 	NegamaxWorker *w = (NegamaxWorker*) v;
-	position_negamax_parallel(w->root, w->book, w->id, &w->changed);
+	NegamaxWalk one, *walk = (NegamaxWalk*) malloc(NEGAMAX_WALKS * sizeof *walk);
+	const int n_walks = walk ? NEGAMAX_WALKS : 1; // (no memory: a single walk)
+	const unsigned char done = w->book->epoch | POSITION_DONE;
+	unsigned int id = (unsigned int) w->id;
+	int i, spin = 0, n_barren = 0;
+
+	if (walk == NULL) walk = &one;
+	for (i = 0; i < n_walks; ++i, id += MAX_THREADS) negamax_walk_start(walk + i, w->root, id);
+	while (atomic_load_uchar(&w->root->state) != done) {
+		bool waits = true;
+		for (i = 0; i < n_walks; ++i) {
+			if (walk[i].depth == 0) {
+				n_barren = walk[i].claimed ? 0 : n_barren + 1;
+				negamax_walk_start(walk + i, w->root, id);
+				id += MAX_THREADS;
+			} else if (negamax_walk_step(walk + i, w->book, &w->changed)) waits = false;
+		}
+		// every walk waits for a position that another thread computes, or there is hardly anything left to claim: that thread
+		// may need this processor
+		if (waits || n_barren >= NEGAMAX_WALKS) book_spin_wait(&spin);
+	}
+	if (walk != &one) free(walk);
 	return NULL;
 }
 
@@ -1779,39 +2415,38 @@ static void prune_mark_push(PruneMarkWorker *w, Position *p, const int kind)
 	w->stack.item[w->stack.n++] = (uintptr_t) p | (uintptr_t) kind;
 }
 
-/** Walk the links of a marked position (as position_prune). */
-static void prune_mark_walk(PruneMarkWorker *w, const uintptr_t item)
+/** Walk the links of the last marked positions of the stack (as position_prune). */
+static void prune_mark_walk(PruneMarkWorker *w)
 {
 	PruneMarkShared *s = w->shared;
 	const Book *book = s->book;
-	const Position *position = (const Position*) (item & ~(uintptr_t) 1);
-	const int kind = (int) (item & 1);
-	const int deviation = s->deviation[kind];
-	const Link *l = position_links(position);
-	struct PositionArray *array[PRUNE_MARK_LINKS];
-	Board unique[PRUNE_MARK_LINKS], target;
-	int first, i, n;
+	BoardProbe probe[PRUNE_MARK_LINKS + 256];
+	uintptr_t from[PRUNE_MARK_LINKS + 256];
+	int i, n = 0;
 
-	for (first = 0; first < position->n_link; first += PRUNE_MARK_LINKS, l += PRUNE_MARK_LINKS) {
-		n = MIN(position->n_link - first, PRUNE_MARK_LINKS);
-		for (i = 0; i < n; ++i) {
-			array[i] = NULL;
-			if (position->score.value - l[i].score <= deviation && -SCORE_INF <= l[i].score) { // (the bounds of position_prune are infinite: a score is never above SCORE_INF)
-				board_next(&position->board, l[i].move, &target);
-				board_unique(&target, unique + i);
-				array[i] = book_array(book, unique + i);
-				PREFETCH(array[i]);
+	// several positions at a time: the memory of all the positions that they lead to is asked for before it is read
+	while (w->stack.n > 0 && n < PRUNE_MARK_LINKS) {
+		const uintptr_t item = w->stack.item[--w->stack.n];
+		const Position *position = (const Position*) (item & ~(uintptr_t) 1);
+		const int deviation = s->deviation[item & 1];
+		const Link *l;
+		Board target;
+		foreach_link(l, position) {
+			if (position->score.value - l->score <= deviation && -SCORE_INF <= l->score) { // (the bounds of position_prune are infinite: a score is never above SCORE_INF)
+				board_next(&position->board, l->move, &target);
+				board_probe_start(probe + n, book, &target);
+				from[n++] = item;
 			}
 		}
-		for (i = 0; i < n; ++i) if (array[i]) position_array_prefetch(array[i]);
-		for (i = 0; i < n; ++i) if (array[i]) {
-			Position *child = position_array_probe(array[i], unique + i);
-			if (child && (!s->enhance || enhance_follows(position, child))) prune_mark_push(w, child, kind ^ 1);
+		if (s->enhance && enhance_selects(position, book)) {
+			if (prune_mark_reserve(&w->found, 1)) w->found.item[w->found.n++] = (uintptr_t) position;
+			else atomic_store_uchar(&s->oom, 1);
 		}
 	}
-	if (s->enhance && enhance_selects(position, book)) {
-		if (prune_mark_reserve(&w->found, 1)) w->found.item[w->found.n++] = (uintptr_t) position;
-		else atomic_store_uchar(&s->oom, 1);
+	for (i = 0; i < n; ++i) board_probe_fetch(probe + i);
+	for (i = 0; i < n; ++i) {
+		Position *child = board_probe_end(probe + i);
+		if (child && (!s->enhance || enhance_follows((const Position*) (from[i] & ~(uintptr_t) 1), child))) prune_mark_push(w, child, (int) (from[i] & 1) ^ 1);
 	}
 }
 
@@ -1883,7 +2518,7 @@ static void* prune_mark_worker(void *v)
 
 	for (;;) {
 		if (w->stack.n == 0 && !prune_mark_take(w)) break;
-		prune_mark_walk(w, w->stack.item[--w->stack.n]);
+		prune_mark_walk(w);
 		if (w->n_marked - w->n_flushed >= PRUNE_MARK_FLUSH) prune_mark_flush(w);
 		if (w->stack.n >= 2 && atomic_load_uchar(&s->hungry)) prune_mark_give(w);
 	}
@@ -1924,7 +2559,7 @@ static bool book_prune_mark(Book *book, Position *root, const int deviation_0, c
 
 	// the calling thread starts alone: a small walk ends here
 	prune_mark_push(w, root, kind);
-	while (w->stack.n > 0 && w->n_marked < PRUNE_MARK_SEQUENTIAL) prune_mark_walk(w, w->stack.item[--w->stack.n]);
+	while (w->stack.n > 0 && w->n_marked < PRUNE_MARK_SEQUENTIAL) prune_mark_walk(w);
 	if (w->stack.n > 0) {
 		w->busy = true; shared.n_busy = 1;
 		book_run_workers(prune_mark_worker, w, sizeof *w, n);
@@ -1978,7 +2613,7 @@ static bool book_enhance_mark(Book *book, Position *root)
 	for (i = 0; i < n; ++i) w[i].shared = &shared;
 
 	prune_mark_push(w, root, 0);
-	while (w->stack.n > 0 && w->n_marked < PRUNE_MARK_SEQUENTIAL) prune_mark_walk(w, w->stack.item[--w->stack.n]);
+	while (w->stack.n > 0 && w->n_marked < PRUNE_MARK_SEQUENTIAL) prune_mark_walk(w);
 	if (w->stack.n > 0) {
 		w->busy = true; shared.n_busy = 1;
 		book_run_workers(prune_mark_worker, w, sizeof *w, n);
@@ -2413,6 +3048,7 @@ static void position_fix(Position *position, Book *book)
 {
 	Board board;
 
+	if (position_counts_in_table(position)) book_counts_erase(book, &position->board); // (the counts start again from 0)
 	if ((position->board.player & position->board.opponent) ||
 	    ((position->board.player | position->board.opponent) & 0x0000001818000000ULL) != 0x0000001818000000ULL) {
 		position_free(position);
@@ -2427,18 +3063,6 @@ static void position_fix(Position *position, Book *book)
 	position_link(position, book);
 	position_search(position, book);
 }
-
-/**
- * @brief An array with positions.
- *
- * size < 0: the positions are stored in the book pool filled at load time
- * (capacity == n); the array moves to its own heap block when it grows.
- */
-typedef struct PositionArray {
-	Position *positions;
-	int n;
-	int size;
-} PositionArray;
 
 /**
  * @brief Allocate the visit marks (all 0) of a walk.
@@ -2496,29 +3120,74 @@ static inline unsigned char* book_visit(const Book *book, const Position *p)
  */
 static void position_array_init(PositionArray *a)
 {
-	a->size = a->n = 0;
-	a->positions = NULL;
+	memset(a, 0, sizeof *a);
 }
 
-static bool position_array_reserve(PositionArray *a, Book *book, int size)
+/** @brief Allocate buckets without any position (free them with position_arrays_free). @return NULL if the memory is exhausted. */
+static PositionArray* position_arrays_new(const int n)
 {
+	void *memory = calloc((size_t) n + 3, sizeof (PositionArray)); // (3 more: to align them on a cache line, after the start of the block)
+	PositionArray *a;
+
+	if (memory == NULL) return NULL;
+	a = (PositionArray*) (((uintptr_t) memory + sizeof (void*) + 63) & ~(uintptr_t) 63);
+	((void**) a)[-1] = memory;
+	return a;
+}
+
+static void position_arrays_free(PositionArray *a)
+{
+	if (a) free(((void**) a)[-1]);
+}
+
+/**
+ * @brief Positions that the block of an array holds at least: it follows from their number (no need to keep it).
+ * @param n Number of positions.
+ * @return the room: a few positions more, so that a bucket that grows is not moved each time.
+ */
+static inline int position_array_capacity(const int n)
+{
+	const int width = bit_width((unsigned int) n), step = width > 6 ? 1 << (width - 5) : 4; // (a 16th of the power of 2 under n)
+	return n <= INT_MAX / 2 - step ? (n + step - 1) / step * step : n;
+}
+
+/**
+ * @brief Give an array its own block, with room for a number of positions.
+ *
+ * @param a Positions' array.
+ * @param book Book of the array (the places of the pool no longer used are counted).
+ * @param size Number of positions (not fewer than those of the array).
+ * @return false if the memory is exhausted (the array is as it was).
+ */
+static bool position_array_reserve(PositionArray *a, Book *book, const int size)
+{
+	const size_t room = (size_t) position_array_capacity(size);
 	Position *positions;
 
-	if (a->size >= size) return true;
-	if ((size_t) size > SIZE_MAX / sizeof (Position)) return false;
-	if (a->size < 0) {
-		positions = (Position*) malloc((size_t) size * sizeof (Position));
+	if (room > SIZE_MAX / sizeof (Position)) return false;
+	if (a->in_pool) {
+		positions = (Position*) malloc(room * sizeof (Position));
 		if (positions) {
 			memcpy(positions, a->positions, (size_t) a->n * sizeof (Position));
 			book->pool_unused += a->n;
 		}
 	} else {
-		positions = (Position*) realloc(a->positions, (size_t) size * sizeof (Position));
+		positions = (Position*) realloc(a->positions, room * sizeof (Position));
 	}
 	if (!positions) return false;
 	a->positions = positions;
-	a->size = size;
+	a->in_pool = 0;
 	return true;
+}
+
+/** @brief Add a position at the end of an array that has room for it. */
+static inline void position_array_append(PositionArray *a, const Position *p, const unsigned char tag, const Book *book)
+{
+	const int n = a->n;
+	a->positions[n] = *p;
+	a->positions[n].state = book->epoch | POSITION_DONE; // a new position is 'done' until the next book_clean()
+	if (n < POSITION_TAGS) a->tag[n] = tag;
+	a->n = n + 1;
 }
 
 /**
@@ -2531,24 +3200,21 @@ static bool position_array_reserve(PositionArray *a, Book *book, int size)
  */
 static int position_array_add(PositionArray *a, const Position *p, Book *book)
 {
-	int i;
+	const unsigned char tag = position_tag(board_get_hash_code(&p->board));
 
 	board_check(&p->board);
 	// (a position without any link nor leaf is what book_merge_file() adds: position_merge() does not copy the
 	// links, that book_link_parallel() builds just after. position_is_ok() refuses it: "nomove is wrong")
 	assert((p->n_link == 0 && p->leaf.move == NOMOVE) || position_is_ok(p));
 
-	for (i = 0; i < a->n; ++i) if (board_equal(&a->positions[i].board, &p->board)) return 0;
-	if (a->size < 0 || a->n == a->size) {
-		const int size = a->n < INT_MAX - a->n / 2 - 1 ? a->n + a->n / 2 + 1 : INT_MAX;
-		if (a->n == INT_MAX || !position_array_reserve(a, book, size)) {
+	if (position_array_find(a, &p->board, tag) >= 0) return 0;
+	if (a->in_pool || a->n == position_array_capacity(a->n)) {
+		if (a->n >= INT_MAX / 2 - 1 || !position_array_reserve(a, book, a->n + 1)) {
 			error("cannot add a position to the book\n");
 			return -1;
 		}
 	}
-	a->positions[a->n] = *p;
-	a->positions[a->n].state = book->epoch | POSITION_DONE; // a new position is 'done' until the next book_clean()
-	++a->n;
+	position_array_append(a, p, tag, book);
 	return 1;
 }
 
@@ -2561,33 +3227,7 @@ static void position_array_free(PositionArray *a)
 {
 	int i;
 	for (i = 0; i < a->n; ++i) position_free(a->positions + i);
-	if (a->size >= 0) free(a->positions); // else: part of the book pool
-}
-
-/**
- * @brief Find a position in the array.
- *
- * @param a Positions' array.
- * @param board Board to find in the array.
- * @return a position containing the board (or a symmetry) or NULL if no position is found.
- */
-static Position* position_array_probe(PositionArray *a, const Board *board)
-{
-	int i;
-	for (i = 0; i < a->n; ++i) if (board_equal(&a->positions[i].board, board)) return a->positions + i;
-	return NULL;
-}
-
-/** @brief Array of the positions with the hash code of a board (unique board). */
-static PositionArray* book_array(const Book *book, const Board *unique)
-{
-	return book->array + (board_get_hash_code(unique) & (book->n - 1));
-}
-
-/** @brief Ask for the memory of the positions of an array (the array itself must be readable). */
-static void position_array_prefetch(const PositionArray *a)
-{
-	PREFETCH(a->positions);
+	if (!a->in_pool) free(a->positions); // else: part of the book pool
 }
 
 #define foreach_position(p, a, b) \
@@ -2650,7 +3290,10 @@ static Position* book_probe(const Book *book, const Board *board)
 {
 	Board unique;
 	board_unique(board, &unique);
-	return position_array_probe(book->array + (board_get_hash_code(&unique) & (book->n - 1)), &unique);
+	const unsigned long long code = board_get_hash_code(&unique);
+	const PositionArray *a = book->array + (code & (unsigned long long) (book->n - 1));
+	const int i = position_array_find(a, &unique, position_tag(code));
+	return i < 0 ? NULL : a->positions + i;
 }
 
 /**
@@ -2697,47 +3340,78 @@ static int book_add(Book *book, const Position *p)
  */
 static void book_detach_at(Book *book, PositionArray *a, const int i)
 {
-	if (a->size < 0) ++book->pool_unused; // (see book_pool_reclaim)
+	if (a->in_pool) ++book->pool_unused; // (see book_pool_reclaim)
 	memmove(a->positions + i, a->positions + i + 1, (size_t) (a->n - i - 1) * sizeof (Position));
 	--a->n;
+	position_array_set_tags(a, i);
 	--book->n_nodes;
 	--book->stats.n_nodes;
 }
 
-/** @brief Remove a position from the book, by its place (see book_detach_at). */
+/** @brief Remove a position from the book, by its place (see book_detach_at), with its entry in the table of counts. */
 static void book_remove_at(Book *book, PositionArray *a, const int i)
 {
+	if (position_counts_in_table(a->positions + i)) book_counts_erase(book, &a->positions[i].board);
 	position_free(a->positions + i);
 	book_detach_at(book, a, i);
 }
 
-/**
- * @brief Remove the positions that are not marked "todo" (book reduce), each bucket in one pass.
- *
- * The positions kept keep their order, as with book_remove_at called for each position removed, but each one moves
- * once at most (book_remove_at moves the rest of the bucket for each position removed).
- *
- * @param book Opening book.
- */
-static void book_remove_unmarked(Book *book)
+/** What the threads that remove positions share. */
+typedef struct BookRemove {
+	Book *book;
+	bool (*keep)(Position*, const Book*);
+	BookTotal n_removed, n_unused; /**< positions removed; places of the pool no longer used */
+} BookRemove;
+
+static void book_remove_range(void *v, const int first, const int last)
 {
+	BookRemove *r = (BookRemove*) v;
+	Book *book = r->book;
 	PositionArray *a;
-	for (a = book->array; a < book->array + book->n; ++a) {
+	long long n = 0, unused = 0;
+
+	for (a = book->array + first; a < book->array + last; ++a) {
 		int i, j = 0;
 		for (i = 0; i < a->n; ++i) {
-			if (position_is_todo(a->positions + i, book)) {
+			if (r->keep(a->positions + i, book)) {
 				if (j != i) a->positions[j] = a->positions[i];
 				++j;
-			} else position_free(a->positions + i);
+			} else {
+				if (position_counts_in_table(a->positions + i)) book_counts_erase(book, &a->positions[i].board);
+				position_free(a->positions + i);
+			}
 		}
 		if (j < a->n) {
-			const int removed = a->n - j;
-			if (a->size < 0) book->pool_unused += removed; // (see book_pool_reclaim)
+			n += a->n - j;
+			if (a->in_pool) unused += a->n - j; // (see book_pool_reclaim)
 			a->n = j;
-			book->n_nodes -= (unsigned int) removed;
-			book->stats.n_nodes -= removed;
+			position_array_set_tags(a, 0);
 		}
 	}
+	total_add(&r->n_removed, n);
+	total_add(&r->n_unused, unused);
+}
+
+/**
+ * @brief Remove the positions that are not to be kept, each bucket in one pass, with their entries in the tables of counts.
+ *
+ * The positions kept keep their order, as with book_remove_at called for each position removed, but each one moves
+ * once at most (book_remove_at moves the rest of the bucket for each position removed). The threads share the buckets.
+ *
+ * @param book Opening book.
+ * @param keep keep(p, book) tells if a position is kept (it only looks at this position, and it may change it).
+ */
+static void book_remove_unless(Book *book, bool (*keep)(Position*, const Book*))
+{
+	BookRemove r;
+
+	r.book = book;
+	r.keep = keep;
+	r.n_removed = r.n_unused = 0;
+	book_run_buckets(book, book_remove_range, &r);
+	book->pool_unused += (long long) r.n_unused;
+	book->n_nodes -= (unsigned int) r.n_removed;
+	book->stats.n_nodes -= (long long) r.n_removed;
 }
 
 /** @return the place of a position in the book: bucket << 32 | index in the bucket. */
@@ -2864,8 +3538,6 @@ static unsigned long long book_random_seed(void)
  */
 void book_init(Book *book)
 {
-	int i;
-
 	book_set_date(book);
 
 	book->options.level = 21;
@@ -2878,9 +3550,8 @@ void book_init(Book *book)
 	book->stack = NULL;
 
 	book->n = 65536;
-	book->array = (PositionArray*) malloc(book->n * sizeof *book->array);
+	book->array = position_arrays_new(book->n);
 	if (book->array == NULL) fatal_error("cannot allocate space to store the positions");
-	for (i = 0; i < book->n; ++i) position_array_init(book->array + i);
 
 	book->n_nodes = 0;
 	book->failed = false;
@@ -2891,6 +3562,7 @@ void book_init(Book *book)
 	book->pool = NULL;
 	book->pool_size = 0;
 	book->pool_unused = 0;
+	book->counts = NULL;
 	book->visit = NULL;
 	book->visit_first = NULL;
 	random_seed(&book->random, book_random_seed());
@@ -2916,6 +3588,18 @@ static int book_bucket_count(const long long n)
 	int b = BOOK_BUCKETS_MIN;
 	while (b < (1 << 28) && (long long) b * 16 < n) b <<= 1;
 	return b;
+}
+
+/** @brief Allocate a pool of n positions (it starts at book_pool_start). @return NULL if the memory is exhausted. */
+static void* book_pool_new(const unsigned long long n)
+{
+	return n < SIZE_MAX / sizeof (Position) - 1 ? malloc((size_t) (n + 1) * sizeof (Position)) : NULL;
+}
+
+/** @return the first position of a pool: a position is never in two cache lines. */
+static inline Position* book_pool_start(void *pool)
+{
+	return (Position*) (((uintptr_t) pool + sizeof (Position) - 1) & ~(uintptr_t) (sizeof (Position) - 1));
 }
 
 /**
@@ -2944,8 +3628,8 @@ static void book_set_buckets(Book *book, PositionArray *array, const int n)
 {
 	PositionArray *a;
 
-	for (a = book->array; a < book->array + book->n; ++a) if (a->size >= 0) free(a->positions);
-	free(book->array);
+	for (a = book->array; a < book->array + book->n; ++a) if (!a->in_pool) free(a->positions);
+	position_arrays_free(book->array);
 	book_pool_free(book);
 	book->array = array;
 	book->n = n;
@@ -2972,23 +3656,23 @@ static void book_grow_buckets(Book *book, const long long n_positions)
 	int i;
 
 	if (n_positions <= (long long) book->n * 32 || n <= book->n) return; // not worth moving the book
-	array = (PositionArray*) malloc(n * sizeof *array);
+	array = position_arrays_new(n);
 	if (array == NULL) return; // keep the current buckets
-	for (i = 0; i < n; ++i) position_array_init(array + i);
 	foreach_position(p, a, book) {
 		PositionArray *b = array + (board_get_hash_code(&p->board) & (n - 1));
-		if (b->n == b->size) {
-			const int size = b->size + b->size / 2 + 1;
-			Position *q = (Position*) realloc(b->positions, size * sizeof (Position));
+		if (b->n == position_array_capacity(b->n)) {
+			Position *q = (Position*) realloc(b->positions, (size_t) position_array_capacity(b->n + 1) * sizeof (Position));
 			if (q == NULL) { // keep the current buckets
 				for (i = 0; i < n; ++i) free(array[i].positions);
-				free(array);
+				position_arrays_free(array);
 				return;
 			}
-			b->positions = q; b->size = size;
+			b->positions = q;
 		}
-		b->positions[b->n++] = *p; // the links move with the position
+		b->positions[b->n] = *p; // the links move with the position
+		++b->n;
 	}
+	for (i = 0; i < n; ++i) position_array_set_tags(array + i, 0);
 	book_set_buckets(book, array, n);
 }
 
@@ -3010,23 +3694,33 @@ static bool book_shrink_buckets(Book *book)
 	int i;
 
 	if ((long long) n * 4 > book->n) return false; // (not worth moving the book)
-	array = (PositionArray*) malloc(n * sizeof *array);
+	array = position_arrays_new(n);
 	if (array == NULL) return false; // keep the current buckets
-	for (i = 0; i < n; ++i) position_array_init(array + i);
-	foreach_position(p, a, book) ++array[board_get_hash_code(&p->board) & (n - 1)].size; // (the size of each array first)
+	foreach_position(p, a, book) ++array[board_get_hash_code(&p->board) & (n - 1)].n; // (the number of positions of each array first)
 	for (i = 0; i < n; ++i) {
-		if (array[i].size && (array[i].positions = (Position*) malloc(array[i].size * sizeof (Position))) == NULL) {
+		const int size = array[i].n;
+		if (size && (array[i].positions = (Position*) malloc((size_t) position_array_capacity(size) * sizeof (Position))) == NULL) {
 			while (i > 0) free(array[--i].positions);
-			free(array);
+			position_arrays_free(array);
 			return false;
 		}
+		array[i].n = 0;
 	}
 	foreach_position(p, a, book) {
 		PositionArray *b = array + (board_get_hash_code(&p->board) & (n - 1));
-		b->positions[b->n++] = *p; // the links move with the position
+		b->positions[b->n] = *p; // the links move with the position
+		++b->n;
 	}
+	for (i = 0; i < n; ++i) position_array_set_tags(array + i, 0);
 	book_set_buckets(book, array, n);
 	return true;
+}
+
+static void book_free_range(void *v, const int first, const int last)
+{
+	Book *book = (Book*) v;
+	int i;
+	for (i = first; i < last; ++i) position_array_free(book->array + i);
 }
 
 /**
@@ -3036,16 +3730,16 @@ static bool book_shrink_buckets(Book *book)
  */
 void book_free(Book *book)
 {
-	int i;
-	for (i = 0; i < book->n; ++i) {
-		position_array_free(book->array + i);
-	}
-	free(book->array);
+	if (book->n_nodes < 100000) book_free_range(book, 0, book->n);
+	else book_run_buckets(book, book_free_range, book);
+	position_arrays_free(book->array);
 	book_pool_free(book);
+	link_store_release();
 	free(book->todo_list.item);
 	book->todo_list.item = NULL;
 	book->todo_list.n = book->todo_list.size = 0;
 	book->todo_list.valid = false;
+	book_counts_free(book);
 	book_store_release();
 }
 
@@ -3415,33 +4109,41 @@ static void book_pool_shrink(Book *book, const long long n)
 		book_pool_free(book);
 	} else if (n < book->pool_size) {
 #if defined(_MSC_VER)
-		if (_expand(book->pool, (size_t) n * sizeof (Position)) != NULL) book->pool_size = n;
+		if (_expand(book->pool, (size_t) (n + 1) * sizeof (Position)) != NULL) book->pool_size = n;
 #else
-		const uintptr_t old = (uintptr_t) book->pool;
-		Position *pool = (Position*) realloc(book->pool, (size_t) n * sizeof (Position));
-		if (pool != NULL) {
+		const uintptr_t old = (uintptr_t) book_pool_start(book->pool), offset = old - (uintptr_t) book->pool;
+		void *moved = realloc(book->pool, (size_t) (n + 1) * sizeof (Position));
+		if (moved != NULL) {
+			Position *pool = book_pool_start(moved);
+			if ((uintptr_t) pool != (uintptr_t) moved + offset) memmove(pool, (char*) moved + offset, (size_t) n * sizeof (Position));
 			if ((uintptr_t) pool != old) {
 				PositionArray *a;
 				for (a = book->array; a < book->array + book->n; ++a) {
-					if (a->size < 0 && a->n > 0) a->positions = pool + ((uintptr_t) a->positions - old) / sizeof (Position);
+					if (a->in_pool && a->n > 0) a->positions = pool + ((uintptr_t) a->positions - old) / sizeof (Position);
 				}
 			}
-			book->pool = pool;
+			book->pool = moved;
 			book->pool_size = n;
 		}
 #endif
 	}
 }
 
+/** @brief Go to a place of a file. @return false on failure. */
+static bool book_file_seek(FILE *f, const long long place)
+{
+#ifdef _WIN32
+	return _fseeki64(f, place, SEEK_SET) == 0;
+#else
+	return fseeko(f, (off_t) place, SEEK_SET) == 0;
+#endif
+}
+
 /** @brief Go back to a place of a book file, to read it again from there. @return false on failure. */
 static bool book_stream_seek(BookStream *s, const long long place)
 {
 	s->n = s->pos = 0;
-#ifdef _WIN32
-	return _fseeki64(s->f, place, SEEK_SET) == 0;
-#else
-	return fseeko(s->f, (off_t) place, SEEK_SET) == 0;
-#endif
+	return book_file_seek(s->f, place);
 }
 
 /**
@@ -3461,48 +4163,54 @@ static bool book_stream_seek(BookStream *s, const long long place)
  */
 static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long start, const char *file, const unsigned int n)
 {
-	Position *pool = loaded->pool, p;
+	Position *pool = book_pool_start(loaded->pool), p;
 	PositionArray *a;
 	unsigned int i, used = 0;
 	int j, k;
+	int *places; // places of each bucket in the pool
+	bool ok = false;
 
 	for (a = loaded->array; a < loaded->array + loaded->n; ++a) {
 		position_array_free(a);
 		position_array_init(a);
 	}
+	book_counts_free(loaded);
 	loaded->n_nodes = 0;
 	loaded->stats.n_nodes = 0;
+	places = (int*) calloc((size_t) loaded->n, sizeof *places);
+	if (places == NULL) { error("Not enough memory to load %s\n", file); return false; }
 
-	// the number of positions of each bucket (in size)
-	if (!book_stream_seek(s, start)) { error("Cannot read %s again\n", file); return false; }
+	// the number of positions of each bucket
+	if (!book_stream_seek(s, start)) { error("Cannot read %s again\n", file); goto load_end; }
 	for (i = 0; i < n; ++i) {
-		if (!position_read(&p, s)) {
+		if (!position_read(&p, s, NULL)) {
 			error("Truncated or damaged opening book %s at position %u/%u\n", file, i, n);
-			return false;
+			goto load_end;
 		}
-		++book_array(loaded, &p.board)->size;
+		++places[book_array(loaded, &p.board) - loaded->array];
 		position_free(&p);
 	}
 	for (a = loaded->array; a < loaded->array + loaded->n; ++a) {
-		if (a->size > 0) {
+		const int size = places[a - loaded->array];
+		if (size > 0) {
 			a->positions = pool + used;
-			used += (unsigned int) a->size;
-			a->size = -a->size; // (in the pool: -1 once the positions are read; until then, minus the places of the bucket)
+			a->in_pool = 1;
+			used += (unsigned int) size;
 		}
 	}
 
 	// the positions, in their places
-	if (!book_stream_seek(s, start)) { error("Cannot read %s again\n", file); return false; }
+	if (!book_stream_seek(s, start)) { error("Cannot read %s again\n", file); goto load_end; }
 	for (i = 0; i < n; ++i) {
-		if (!position_read(&p, s)) {
+		if (!position_read(&p, s, loaded)) {
 			error("Truncated or damaged opening book %s at position %u/%u\n", file, i, n);
-			return false;
+			goto load_end;
 		}
 		a = book_array(loaded, &p.board);
-		if (a->n == -a->size) { // not what was counted: the file changed
+		if (a->n == places[a - loaded->array]) { // not what was counted: the file changed
 			position_free(&p);
 			error("%s changed while it was read\n", file);
-			return false;
+			goto load_end;
 		}
 		a->positions[a->n] = p;
 		a->positions[a->n].state = loaded->epoch | POSITION_DONE;
@@ -3512,7 +4220,6 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long sta
 	// duplicated positions (looked for once all are in place, bucket after bucket): the later ones are left
 	// out, and the count check of book_load fails
 	for (a = loaded->array; a < loaded->array + loaded->n; ++a) {
-		if (a->size < 0) a->size = -1;
 		for (k = 1; k < a->n; ++k) {
 			for (j = 0; j < k && !board_equal(&a->positions[j].board, &a->positions[k].board); ++j) ;
 			if (j < k) {
@@ -3521,11 +4228,17 @@ static bool book_load_by_bucket(Book *loaded, BookStream *s, const long long sta
 				--a->n; --k;
 			}
 		}
+		position_array_set_tags(a, 0);
 		loaded->n_nodes += (unsigned int) a->n;
 	}
 	loaded->stats.n_nodes = loaded->n_nodes;
+	ok = true;
+
+load_end:
 	MSC_VZEROUPPER;
-	return true;
+	free(places);
+	return ok;
+
 }
 
 /** Number of times a book file that exists but cannot be opened is tried again, every 100 ms (for 2 seconds). */
@@ -3582,7 +4295,7 @@ bool book_load(Book *book, const char *file)
 		unsigned char header_version, header_release;
 		unsigned int i, expected;	// the position count is saved as a 32-bit unsigned int
 		long long start; // the place of the first position
-		int r, j;
+		int r;
 		loaded.search = book->search;
 		loaded.epoch = 1;
 		MSC_VZEROUPPER;
@@ -3626,33 +4339,33 @@ bool book_load(Book *book, const char *file)
 #endif
 		loaded.n = book_bucket_count(expected);
 
-		loaded.array = (PositionArray*) malloc(loaded.n * sizeof (PositionArray));
+		loaded.array = position_arrays_new(loaded.n);
 		if (loaded.array == NULL) {
 			error("cannot allocate space to store the positions\n");
 			goto book_load_failed;
 		}
-		for (j = 0; j < loaded.n; ++j) position_array_init(loaded.array + j);
 
-		if (!book_stream_open(&stream, f)) {
-			error("cannot allocate the book read buffer\n");
-			goto book_load_failed;
-		}
 		// A saved book lists its positions bucket by bucket: store them contiguously
 		// in one pool, exactly sized (no per-bucket block, no spare capacity).
 		// Positions out of bucket order (a book saved with other buckets) are read again: see book_load_by_bucket.
 		// Without a pool, the positions go to the usual growing arrays.
 		// (32-bit builds: the size of the pool must fit a size_t, or a smaller block would be allocated)
-		pool = (expected > 0 && (unsigned long long) expected * sizeof (Position) <= SIZE_MAX) ? (Position*) malloc((size_t) expected * sizeof (Position)) : NULL;
-		loaded.pool = pool;
+		loaded.pool = expected > 0 ? book_pool_new(expected) : NULL;
+		pool = loaded.pool ? book_pool_start(loaded.pool) : NULL;
 		loaded.pool_size = pool ? expected : 0;
 		pooling = (pool != NULL);
+		if (!book_stream_open(&stream, f)) {
+			error("cannot allocate the book read buffer\n");
+			goto book_load_failed;
+		}
 		for (i = 0; i < expected; ++i) {
-			if (!position_read(&p, &stream)) {
+			if (!position_read(&p, &stream, &loaded)) {
 				error("Truncated or damaged opening book %s at position %u/%u\n", file, i, expected);
 				goto book_load_failed;
 			}
 			if (pooling) {
-				const int b = (int) (board_get_hash_code(&p.board) & (loaded.n - 1));
+				const unsigned long long code = board_get_hash_code(&p.board);
+				const int b = (int) (code & (loaded.n - 1));
 				PositionArray *a = loaded.array + b;
 				if (b < last_bucket) { // not saved in this bucket order: read again, bucket by bucket
 					position_free(&p);
@@ -3660,14 +4373,11 @@ bool book_load(Book *book, const char *file)
 					used = expected;
 					break;
 				}
-				if (a->n == 0 || (a->size < 0 && a->positions + a->n == pool + used)) {
-					int k;
-					for (k = 0; k < a->n; ++k) if (board_equal(&a->positions[k].board, &p.board)) break;
-					if (k == a->n) {
-						if (a->n == 0) { a->positions = pool + used; a->size = -1; }
-						pool[used] = p;
-						pool[used].state = loaded.epoch | POSITION_DONE;
-						++used; ++a->n; ++loaded.n_nodes; ++loaded.stats.n_nodes;
+				if (a->n == 0 || (a->in_pool && a->positions + a->n == pool + used)) {
+					if (position_array_find(a, &p.board, position_tag(code)) < 0) {
+						if (a->n == 0) { a->positions = pool + used; a->in_pool = 1; }
+						position_array_append(a, &p, position_tag(code), &loaded);
+						++used; ++loaded.n_nodes; ++loaded.stats.n_nodes;
 						MSC_VZEROUPPER;
 					} else {
 						position_free(&p); // duplicated position: the count check below fails
@@ -3683,10 +4393,7 @@ bool book_load(Book *book, const char *file)
 			}
 		}
 
-		if (pool && used < expected) { // release the unused part of the pool
-			book_pool_shrink(&loaded, used);
-			pool = loaded.pool;
-		}
+		if (pool && used < expected) book_pool_shrink(&loaded, used); // release the unused part of the pool
 		if (ferror(f) || !book_stream_at_end(&stream) || loaded.n_nodes != expected) {
 			error("Invalid opening book size or position count in %s\n", file);
 			goto book_load_failed;
@@ -4007,7 +4714,7 @@ static bool book_save_to(Book *book, const char *file, const bool keep_replaced)
 		if (!book_stream_open(&stream, f)) r = 0;
 		else {
 			foreach_position(p, a, book) {
-				if (!position_write(p, &stream)) {
+				if (!position_write(p, book, &stream)) {
 					r = 0;
 					break;
 				}
@@ -4134,6 +4841,7 @@ typedef struct BookTask {
 	Book *book;
 	int first, last;           /**< bucket range [first, last) */
 	const struct ChangedSet *changed; /**< book_link: positions whose score changed while linking */
+	unsigned long long empties;       /**< book_link: numbers of empty squares of the positions (see book_empties) */
 	unsigned long long *item;  /**< collected (bucket << 32 | index << 8 | move) items, in bucket order */
 	long long n, size;
 	long long n_changed;       /**< positions changed by the task (book_remove_links_range) */
@@ -4196,9 +4904,10 @@ static bool book_progress_due(long long *next)
  * "<label>...<positions scanned>/<positions> positions checked" once per second.
  *
  * @param changed Given to every task (see book_link_tasks; NULL otherwise).
+ * @param empties Given to every task (book_link_tasks; 0 otherwise).
  * @return number of tasks (task[0..n-1] hold the results, in bucket order).
  */
-static int book_parallel_with(Book *book, void (*run)(BookTask*), BookTask *task, const char *progress, const struct ChangedSet *changed)
+static int book_parallel_with(Book *book, void (*run)(BookTask*), BookTask *task, const char *progress, const struct ChangedSet *changed, const unsigned long long empties)
 {
 	int i, n = book_n_task();
 	if (n > MAX_THREADS) n = MAX_THREADS;
@@ -4206,6 +4915,7 @@ static int book_parallel_with(Book *book, void (*run)(BookTask*), BookTask *task
 	for (i = 0; i < n; ++i) {
 		task[i].book = book;
 		task[i].changed = changed;
+		task[i].empties = empties;
 		task[i].first = (int) ((long long) book->n * i / n);
 		task[i].last = (int) ((long long) book->n * (i + 1) / n);
 		task[i].item = NULL; task[i].n = task[i].size = 0; task[i].oom = false;
@@ -4240,7 +4950,7 @@ static int book_parallel_with(Book *book, void (*run)(BookTask*), BookTask *task
 
 static int book_parallel(Book *book, void (*run)(BookTask*), BookTask *task, const char *progress)
 {
-	return book_parallel_with(book, run, task, progress, NULL);
+	return book_parallel_with(book, run, task, progress, NULL, 0);
 }
 
 static void book_tasks_free(BookTask *task, const int n)
@@ -4373,49 +5083,53 @@ static void book_link_refresh(BookTask *task)
 	}
 }
 
-#ifndef BOOK_TEST_LINK_NO_PREFETCH
 /**
  * The positions that the moves of a position lead to, looked for together: their places in the book
- * are computed and asked for (prefetch) before the first one is read, as position_negamax_parallel()
+ * are computed and asked for (prefetch) before the first one is read, as negamax_walk_step()
  * does. Same positions, in the same order, as one book_probe() for each move.
  */
 typedef struct ChildProbe {
-	PositionArray *array[MAX_MOVE];
-	Board unique[MAX_MOVE];
+	BoardProbe probe[MAX_MOVE];
 	int x[MAX_MOVE];
 	int n;
 } ChildProbe;
 
 static inline void child_probe_add(ChildProbe *c, const Book *book, const Board *next, const int x)
 {
-	board_unique(next, c->unique + c->n);
-	c->array[c->n] = book_array(book, c->unique + c->n);
-	PREFETCH(c->array[c->n]);
+	board_probe_start(c->probe + c->n, book, next);
 	c->x[c->n++] = x;
 }
 
 static inline void child_probe_fetch(const ChildProbe *c)
 {
 	int i;
-	for (i = 0; i < c->n; ++i) position_array_prefetch(c->array[i]);
+	for (i = 0; i < c->n; ++i) board_probe_fetch(c->probe + i);
 }
 
 /**
  * @brief Look for the positions that the moves of a position lead to (the pass, if it has no move), together.
  *
- * @param c Positions looked for (out; read them with position_array_probe()).
+ * Only the first step (see BoardProbe): child_probe_fetch() is the second one.
+ *
+ * @param c Positions looked for (out; read them with board_probe_end()).
  * @param book Opening book.
  * @param p Position.
  * @param unlinked Only the moves that are not links yet.
+ * @param empties Numbers of empty squares of the positions of the book (see book_empties): no position is looked for
+ *                where the book has none (one move after its deepest positions).
  */
-static inline void child_probe_moves(ChildProbe *c, const Book *book, const Position *p, const bool unlinked)
+static inline void child_probe_moves(ChildProbe *c, const Book *book, const Position *p, const bool unlinked, const unsigned long long empties)
 {
-	unsigned long long moves = board_get_moves(&p->board);
+	const int n_empties = board_count_empties(&p->board);
+	unsigned long long moves;
 	Board next;
 	int x;
 
 	c->n = 0;
+	if (n_empties < 1 || (empties >> (n_empties - 1) & 3) == 0) return;
+	moves = board_get_moves(&p->board);
 	if (moves) {
+		if ((empties >> (n_empties - 1) & 1) == 0) return;
 		foreach_bit(x, moves) {
 			if (unlinked && position_has_link(p, x)) continue;
 			board_next(&p->board, x, &next);
@@ -4426,8 +5140,118 @@ static inline void child_probe_moves(ChildProbe *c, const Book *book, const Posi
 		next.opponent = p->board.player;
 		child_probe_add(c, book, &next, PASS);
 	}
-	child_probe_fetch(c);
-	MSC_VZEROUPPER;
+}
+
+/** @brief Look for the positions that the links of a position lead to (first step: see child_probe_add). */
+static inline void child_probe_links(ChildProbe *c, const Book *book, const Position *p)
+{
+	const Link *l;
+	Board next;
+
+	foreach_link(l, p) {
+		if (c->n == MAX_MOVE) break; // (never in a sound book)
+		board_next(&p->board, l->move, &next);
+		child_probe_add(c, book, &next, l->move);
+	}
+}
+
+/** Positions between the steps of book_walk_children (a power of 2). */
+#define WALK_AHEAD 8
+
+/**
+ * @brief Walk the positions of the buckets of a task, with the positions that they lead to.
+ *
+ * For each position, in the order of the book: start(task, p, b, k, c) gives the boards to look for (child_probe_add,
+ * child_probe_links, child_probe_moves); then, once the next positions gave theirs, use(task, p, b, k, c) reads them
+ * (board_probe_end): the memory of the children of 2 * WALK_AHEAD positions is asked for at the same time.
+ *
+ * @param task Task (its positions are counted as done).
+ * @param start What the position looks for: it must not depend on what use() changed for the positions before.
+ * @param use What is done with it (b: bucket, k: index). It may change the position, but move none.
+ */
+BOOK_INLINE void book_walk_children(BookTask *task, void (*start)(BookTask*, const Position*, const int, const int, ChildProbe*),
+	void (*use)(BookTask*, Position*, const int, const int, const ChildProbe*))
+{
+	const Book *book = task->book;
+	struct { ChildProbe c; Position *p; int b, k; } ring[2 * WALK_AHEAD], *r;
+	unsigned int n = 0, i;
+	int b, k;
+
+	for (b = task->first; b < task->last; ++b) {
+		const PositionArray *a = book->array + b;
+		if (b + WALK_AHEAD < task->last) PREFETCH(book->array[b + WALK_AHEAD].positions);
+		for (k = 0; k < a->n; ++k, ++n) {
+			r = ring + n % (2 * WALK_AHEAD);
+			if (n >= 2 * WALK_AHEAD) use(task, r->p, r->b, r->k, &r->c);
+			r->p = a->positions + k; r->b = b; r->k = k; r->c.n = 0;
+			start(task, r->p, b, k, &r->c);
+			if (n >= WALK_AHEAD) child_probe_fetch(&ring[(n - WALK_AHEAD) % (2 * WALK_AHEAD)].c);
+		}
+		book_task_add_done(task, a->n);
+	}
+	for (i = n > WALK_AHEAD ? n - WALK_AHEAD : 0; i < n; ++i) child_probe_fetch(&ring[i % (2 * WALK_AHEAD)].c);
+	for (i = n > 2 * WALK_AHEAD ? n - 2 * WALK_AHEAD : 0; i < n; ++i) {
+		r = ring + i % (2 * WALK_AHEAD);
+		use(task, r->p, r->b, r->k, &r->c);
+	}
+}
+
+/** What the threads that look for the empty squares of the positions share. */
+typedef struct BookEmpties {
+	const Book *book;
+	BookLock busy;
+	unsigned long long all;
+} BookEmpties;
+
+static void book_empties_range(void *v, const int first, const int last)
+{
+	BookEmpties *e = (BookEmpties*) v;
+	const PositionArray *a;
+	const Position *p;
+	unsigned long long m = 0;
+
+	for (a = e->book->array + first; a < e->book->array + last; ++a) {
+		for (p = a->positions; p < a->positions + a->n; ++p) m |= 1ULL << board_count_empties(&p->board);
+	}
+	book_lock(&e->busy);
+	e->all |= m;
+	book_unlock(&e->busy);
+}
+
+/** @return the numbers of empty squares of the positions of a book: bit n is set if a position has n of them. */
+static unsigned long long book_empties(const Book *book)
+{
+	BookEmpties e;
+
+	e.book = book;
+	e.busy = 0;
+	e.all = 0;
+	book_run_buckets(book, book_empties_range, &e);
+	return e.all;
+}
+
+static void link_find_start(BookTask *task, const Position *p, const int b, const int k, ChildProbe *c)
+{
+	(void) b; (void) k;
+	child_probe_moves(c, task->book, p, false, task->empties);
+}
+
+static void link_find_use(BookTask *task, Position *p, const int b, const int k, const ChildProbe *c)
+{
+	bool found = false;
+	Link *l;
+	int i;
+
+	for (i = 0; i < c->n; ++i) {
+		const Position *child = board_probe_end(c->probe + i);
+		if (child) {
+			const int x = c->x[i];
+			foreach_link(l, p) if (l->move == x) break;
+			if (l < position_links(p) + p->n_link) l->score = -child->score.value;
+			else { book_task_push(task, TASK_ITEM(b, k, x)); found = true; }
+		}
+	}
+	if (!found && p->leaf.move == NOMOVE) book_task_push(task, TASK_ITEM(b, k, TASK_NO_LINK));
 }
 
 /**
@@ -4438,32 +5262,24 @@ static inline void child_probe_moves(ChildProbe *c, const Book *book, const Posi
  */
 static void book_link_find(BookTask *task)
 {
-	Book *book = task->book;
-	int b, k, x, i;
-	ChildProbe c;
+	book_walk_children(task, link_find_start, link_find_use);
+}
 
-	for (b = task->first; b < task->last; ++b) {
-		const PositionArray *a = book->array + b;
-		for (k = 0; k < a->n; ++k) {
-			Position *p = a->positions + k;
-			bool found = false;
-			const Position *child;
-			Link *l;
+static void link_missing_start(BookTask *task, const Position *p, const int b, const int k, ChildProbe *c)
+{
+	(void) b; (void) k;
+	child_probe_moves(c, task->book, p, true, task->empties);
+}
 
-			child_probe_moves(&c, book, p, false);
-			for (i = 0; i < c.n; ++i) {
-				child = position_array_probe(c.array[i], c.unique + i);
-				if (child) {
-					x = c.x[i];
-					foreach_link(l, p) if (l->move == x) break;
-					if (l < position_links(p) + p->n_link) l->score = -child->score.value;
-					else { book_task_push(task, TASK_ITEM(b, k, x)); found = true; }
-				}
-			}
-			if (!found && p->leaf.move == NOMOVE) book_task_push(task, TASK_ITEM(b, k, TASK_NO_LINK));
-		}
-		book_task_add_done(task, a->n);
+static void link_missing_use(BookTask *task, Position *p, const int b, const int k, const ChildProbe *c)
+{
+	bool found = false;
+	int i;
+
+	for (i = 0; i < c->n; ++i) {
+		if (board_probe_end(c->probe + i)) { book_task_push(task, TASK_ITEM(b, k, c->x[i])); found = true; }
 	}
+	if (!found && p->leaf.move == NOMOVE) book_task_push(task, TASK_ITEM(b, k, TASK_NO_LINK));
 	MSC_VZEROUPPER;
 }
 
@@ -4474,96 +5290,8 @@ static void book_link_find(BookTask *task)
  */
 static void book_link_find_missing(BookTask *task)
 {
-	Book *book = task->book;
-	int b, k, i;
-	ChildProbe c;
-
-	for (b = task->first; b < task->last; ++b) {
-		const PositionArray *a = book->array + b;
-		for (k = 0; k < a->n; ++k) {
-			const Position *p = a->positions + k;
-			bool found = false;
-
-			child_probe_moves(&c, book, p, true);
-			for (i = 0; i < c.n; ++i) {
-				if (position_array_probe(c.array[i], c.unique + i)) { book_task_push(task, TASK_ITEM(b, k, c.x[i])); found = true; }
-			}
-			if (!found && p->leaf.move == NOMOVE) book_task_push(task, TASK_ITEM(b, k, TASK_NO_LINK));
-		}
-		book_task_add_done(task, a->n);
-	}
+	book_walk_children(task, link_missing_start, link_missing_use);
 }
-#else // test builds: the lookup of v4.5.5-nikque.9, one child after the other
-static void book_link_find(BookTask *task)
-{
-	Book *book = task->book;
-	int b, k, x;
-	Board next;
-
-	for (b = task->first; b < task->last; ++b) {
-		const PositionArray *a = book->array + b;
-		for (k = 0; k < a->n; ++k) {
-			Position *p = a->positions + k;
-			unsigned long long moves = board_get_moves(&p->board);
-			bool found = false;
-			const Position *child;
-			Link *l;
-			if (moves) {
-				foreach_bit(x, moves) {
-					board_next(&p->board, x, &next);
-					child = book_probe(book, &next);
-					if (child) {
-						foreach_link(l, p) if (l->move == x) break;
-						if (l < position_links(p) + p->n_link) l->score = -child->score.value;
-						else { book_task_push(task, TASK_ITEM(b, k, x)); found = true; }
-					}
-				}
-			} else if (can_move(p->board.opponent, p->board.player)) {
-				next.player = p->board.opponent;
-				next.opponent = p->board.player;
-				child = book_probe(book, &next);
-				if (child) {
-					foreach_link(l, p) if (l->move == PASS) break;
-					if (l < position_links(p) + p->n_link) l->score = -child->score.value;
-					else { book_task_push(task, TASK_ITEM(b, k, PASS)); found = true; }
-				}
-			}
-			if (!found && p->leaf.move == NOMOVE) book_task_push(task, TASK_ITEM(b, k, TASK_NO_LINK));
-		}
-		book_task_add_done(task, a->n);
-	}
-}
-
-static void book_link_find_missing(BookTask *task)
-{
-	Book *book = task->book;
-	int b, k, x;
-	Board next;
-
-	for (b = task->first; b < task->last; ++b) {
-		const PositionArray *a = book->array + b;
-		for (k = 0; k < a->n; ++k) {
-			const Position *p = a->positions + k;
-			unsigned long long moves = board_get_moves(&p->board);
-			bool found = false;
-			if (moves) {
-				foreach_bit(x, moves) {
-					if (!position_has_link(p, x)) {
-						board_next(&p->board, x, &next);
-						if (book_probe(book, &next)) { book_task_push(task, TASK_ITEM(b, k, x)); found = true; }
-					}
-				}
-			} else if (can_move(p->board.opponent, p->board.player) && !position_has_link(p, PASS)) {
-				next.player = p->board.opponent;
-				next.opponent = p->board.player;
-				if (book_probe(book, &next)) { book_task_push(task, TASK_ITEM(b, k, PASS)); found = true; }
-			}
-			if (!found && p->leaf.move == NOMOVE) book_task_push(task, TASK_ITEM(b, k, TASK_NO_LINK));
-		}
-		book_task_add_done(task, a->n);
-	}
-}
-#endif
 
 /*
  * Leaves of the merge source for positions that are in both books.
@@ -4572,51 +5300,93 @@ static void book_link_find_missing(BookTask *task)
  * destination links include every link of the source position, so the source
  * best non-link move is also the best non-link move of the destination.
  */
-typedef struct MergeHint {
-	unsigned long long key;    /**< bucket << 32 | index in the destination book */
-	Link leaf;
-	unsigned char level;
-} MergeHint;
+typedef unsigned long long MergeHint; /**< bucket in its list (20 bits), index in the bucket (23), leaf move (7), leaf score + 128 (8), level (6) */
 
-static MergeHint *merge_hint = NULL;
-static long long merge_hint_n = 0, merge_hint_size = 0;
+#define MERGE_HINT_INDEX_BITS 23 /**< (8 million positions in a bucket: a book has 65536 buckets at least, and 2^32 positions at most) */
+#define MERGE_HINT_LISTS 256
+
+/** The hints of the buckets of a range (book->n / MERGE_HINT_LISTS buckets), sorted by their places before they are used. */
+typedef struct MergeHintList {
+	MergeHint *hint;
+	long long n, size;
+} MergeHintList;
+
+static MergeHintList merge_hint[MERGE_HINT_LISTS];
+static int merge_hint_shift = 31;              /**< bucket >> shift: list of a bucket (31: no list is used) */
 
 static void merge_hint_free(void)
 {
-	free(merge_hint); merge_hint = NULL;
-	merge_hint_n = merge_hint_size = 0;
+	int i;
+	for (i = 0; i < MERGE_HINT_LISTS; ++i) free(merge_hint[i].hint);
+	memset(merge_hint, 0, sizeof merge_hint);
+	merge_hint_shift = 31;
 }
 
-static bool merge_hint_add(const unsigned long long key, const Link *leaf, const int level)
+/** @brief Choose the list of each bucket. */
+static void merge_hint_start(const Book *book)
 {
-	if (merge_hint_n == merge_hint_size) {
-		const long long size = merge_hint_size + merge_hint_size / 2 + 4096;
-		MergeHint *h = (MergeHint*) realloc(merge_hint, size * sizeof *h);
+	merge_hint_free();
+	merge_hint_shift = lowest_bit((unsigned int) book->n) - lowest_bit(MERGE_HINT_LISTS); // (65536 buckets at least)
+	if (merge_hint_shift < 0) merge_hint_shift = 0;
+}
+
+/** @return the hint of a place of the book. */
+static inline MergeHint merge_hint_make(const unsigned long long bucket, const unsigned int index, const Link *leaf, const int level)
+{
+	return (bucket & ((1ULL << merge_hint_shift) - 1)) << 44 | (unsigned long long) index << 21 | (unsigned long long) (leaf->move & 127) << 14
+		| (unsigned long long) (unsigned char) (leaf->score + 128) << 6 | (unsigned long long) level;
+}
+
+/** @brief Keep the hint of a bucket. @return false if the memory is exhausted. */
+static bool merge_hint_add(const unsigned long long bucket, const MergeHint hint)
+{
+	MergeHintList *l = merge_hint + (bucket >> merge_hint_shift);
+	if (l->n == l->size) {
+		const long long size = l->size + l->size / 2 + 512;
+		MergeHint *h = (MergeHint*) realloc(l->hint, size * sizeof *h);
 		if (h == NULL) return false;
-		merge_hint = h; merge_hint_size = size;
+		l->hint = h; l->size = size;
 	}
-	merge_hint[merge_hint_n].key = key;
-	merge_hint[merge_hint_n].leaf = *leaf;
-	merge_hint[merge_hint_n].level = (unsigned char) level;
-	++merge_hint_n;
+	l->hint[l->n++] = hint;
 	return true;
 }
 
-static int merge_hint_cmp(const void *a, const void *b)
+static void merge_hint_sort_list(void *v, const int i)
 {
-	const unsigned long long x = ((const MergeHint*) a)->key, y = ((const MergeHint*) b)->key;
-	return (x > y) - (x < y);
+	MergeHintList *l = (MergeHintList*) v + i;
+	keys_sort(l->hint, l->n);
 }
 
-static const MergeHint* merge_hint_find(const unsigned long long key)
+/** @brief Sort the hints by their places: a place has one hint at most, so any sort gives the same order. */
+static void merge_hint_sort(void)
 {
-	long long lo = 0, hi = merge_hint_n - 1;
+	book_run_each(MERGE_HINT_LISTS, merge_hint_sort_list, merge_hint);
+}
+
+/**
+ * @brief Look for the leaf of the merged book for a position that has no leaf.
+ * @param key Place of the position (see position_key).
+ * @param level Its level.
+ * @param leaf Leaf found (out).
+ * @return true if there is one.
+ */
+static bool merge_hint_find(const unsigned long long key, const int level, Link *leaf)
+{
+	const MergeHintList *l = merge_hint + (key >> 32 >> merge_hint_shift);
+	const unsigned long long place = ((key >> 32) & ((1ULL << merge_hint_shift) - 1)) << MERGE_HINT_INDEX_BITS | (key & 0xffffffffu);
+	long long lo = 0, hi = l->n - 1;
 	while (lo <= hi) {
 		const long long mid = (lo + hi) / 2;
-		if (merge_hint[mid].key == key) return merge_hint + mid;
-		if (merge_hint[mid].key < key) lo = mid + 1; else hi = mid - 1;
+		const unsigned long long k = l->hint[mid] >> 21;
+		if (k == place) {
+			if ((int) (l->hint[mid] & 63) != level) return false;
+			leaf->move = (unsigned char) (l->hint[mid] >> 14 & 127);
+			leaf->score = (signed char) ((int) (l->hint[mid] >> 6 & 255) - 128);
+			return true;
+		}
+		if (k < place) lo = mid + 1; else hi = mid - 1;
 	}
-	return NULL;
+	return false;
 }
 
 static void book_link_one_by_one(Book*);
@@ -4643,7 +5413,8 @@ static void book_link_plan(Book *book, const BookTask *task, const int n)
 		for (j = 0; j < task[i].n; ) {
 			const unsigned long long key = task[i].item[j] >> 8;
 			const Position *p = TASK_POSITION(book, task[i].item[j]);
-			const MergeHint *hint = merge_hint_find(TASK_KEY(task[i].item[j]));
+			Link hint;
+			const bool hinted = merge_hint_find(TASK_KEY(task[i].item[j]), p->level, &hint);
 			const int n_moves = get_mobility(p->board.player, p->board.opponent);
 			bool pass, no_leaf = (p->leaf.move == NOMOVE);
 			unsigned long long links = position_link_set(p, &pass);
@@ -4657,13 +5428,51 @@ static void book_link_plan(Book *book, const BookTask *task, const int n)
 				value = SCORE_INF; // a link was added: the score is not -SCORE_INF any more
 			}
 			if (!no_leaf) continue;
-			if (hint && hint->level == p->level && hint->leaf.move != NOMOVE
-			 && !(hint->leaf.move == PASS ? pass : (hint->leaf.move <= H8 && (links & x_to_bit(hint->leaf.move)) != 0))) continue;
+			if (hinted && !(hint.move == PASS ? pass : (hint.move <= H8 && (links & x_to_bit(hint.move)) != 0))) continue;
 			n_link = bit_count(links) + pass;
 			if (leaf_search_needed(n_link, n_moves, value == -SCORE_INF)) plan_job_add(book_plan, &p->board, links, pass, p->level);
 		}
 	}
 	MSC_VZEROUPPER;
+}
+
+/** The positions that the next items of a task link to, asked for (see BoardProbe) before their turn. */
+#define LINK_AHEAD 32
+
+typedef struct LinkAhead {
+	const Book *book;
+	const BookTask *task;
+	BoardProbe probe[LINK_AHEAD];
+	long long n_started, n_fetched;
+} LinkAhead;
+
+static void link_ahead_start(LinkAhead *a, const Book *book, const BookTask *task)
+{
+	a->book = book;
+	a->task = task;
+	a->n_started = a->n_fetched = 0;
+}
+
+/** @return the position that item j links to (to be read with board_probe_end; the items are taken in their order). */
+static const BoardProbe* link_ahead_next(LinkAhead *a, const long long j)
+{
+	const BookTask *task = a->task;
+
+	for (; a->n_started < task->n && a->n_started < j + LINK_AHEAD; ++a->n_started) {
+		const unsigned long long item = task->item[a->n_started];
+		const Position *p = TASK_POSITION(a->book, item);
+		const int x = TASK_MOVE(item);
+		Board target;
+		if (a->n_started + LINK_AHEAD < task->n) PREFETCH(TASK_POSITION(a->book, task->item[a->n_started + LINK_AHEAD])); // (the buckets of the items follow each other)
+		if (x == TASK_NO_LINK) continue;
+		if (x == PASS) { target.player = p->board.opponent; target.opponent = p->board.player; }
+		else board_next(&p->board, x, &target);
+		board_probe_start(a->probe + a->n_started % LINK_AHEAD, a->book, &target);
+	}
+	for (; a->n_fetched < task->n && a->n_fetched < j + LINK_AHEAD / 2; ++a->n_fetched) {
+		if (TASK_MOVE(task->item[a->n_fetched]) != TASK_NO_LINK) board_probe_fetch(a->probe + a->n_fetched % LINK_AHEAD);
+	}
+	return a->probe + j % LINK_AHEAD;
 }
 
 /**
@@ -4690,7 +5499,7 @@ static void book_link_tasks(Book *book, const bool exact)
 
 	MSC_VZEROUPPER;
 	bprint("Linking book...\r");
-	n = book_parallel(book, exact ? book_link_find : book_link_find_missing, task, "Linking book");
+	n = book_parallel_with(book, exact ? book_link_find : book_link_find_missing, task, "Linking book", NULL, book_empties(book));
 	for (i = 0; i < n; ++i) { n_items += task[i].n; oom = oom || task[i].oom; }
 	if (exact && !oom) {
 		changed.list = (unsigned long long*) malloc((n_items + 1) * sizeof *changed.list); // enough for every position of the items
@@ -4712,7 +5521,11 @@ static void book_link_tasks(Book *book, const bool exact)
 	}
 
 	for (i = 0; i < n; ++i) {
+		LinkAhead ahead;
+		link_ahead_start(&ahead, book, task + i);
 		for (j = 0; j < task[i].n; ++j) {
+			const BoardProbe *probe = link_ahead_next(&ahead, j);
+			if ((++i_item & 15) == 0 && book_progress_due(&next)) bprint("Linking book...%lld/%lld positions linked\r", i_item, n_items);
 			const unsigned long long item = task[i].item[j];
 			Position *p = TASK_POSITION(book, item);
 			const int x = TASK_MOVE(item);
@@ -4721,22 +5534,18 @@ static void book_link_tasks(Book *book, const bool exact)
 			if (first) value = p->score.value; // score before the first item of this position
 			first = last;
 			if (x != TASK_NO_LINK) {
-				Board target;
-				Position *child;
+				const Position *child = board_probe_end(probe);
 				Link link;
-				if (x == PASS) { target.player = p->board.opponent; target.opponent = p->board.player; }
-				else board_next(&p->board, x, &target);
-				child = book_probe(book, &target);
 				link.score = -child->score.value;
 				link.move = x;
 				book_add_link(book, p, &link);
 			}
 			if (last && p->leaf.move == NOMOVE) {
-				const MergeHint *hint = merge_hint_find(TASK_KEY(item));
+				Link hint;
 				const int n_moves = get_mobility(p->board.player, p->board.opponent);
-				if (hint && hint->level == p->level && hint->leaf.move != NOMOVE && !position_has_link(p, hint->leaf.move)) {
+				if (merge_hint_find(TASK_KEY(item), p->level, &hint) && !position_has_link(p, hint.move)) {
 					// the source book already searched this position with a subset of these links
-					p->leaf = hint->leaf;
+					p->leaf = hint;
 					if (p->leaf.score > p->score.value) p->score.value = p->leaf.score;
 					book->need_saving = true;
 				} else if (leaf_search_needed(p->n_link, n_moves, p->score.value == -SCORE_INF)) {
@@ -4752,7 +5561,7 @@ static void book_link_tasks(Book *book, const bool exact)
 	merge_hint_free();
 	if (changed.n) {
 		changed_set_index(&changed, book);
-		book_tasks_free(task, book_parallel_with(book, book_link_refresh, task, NULL, &changed));
+		book_tasks_free(task, book_parallel_with(book, book_link_refresh, task, NULL, &changed, 0));
 	}
 	changed_set_free(&changed);
 	bprint("Linking book...%u done\n", book->n_nodes);
@@ -4770,20 +5579,28 @@ void book_link_parallel(Book *book)
 	book_link_tasks(book, false);
 }
 
+static void fix_find_start(BookTask *task, const Position *p, const int b, const int k, ChildProbe *c)
+{
+	(void) b; (void) k;
+	if (position_check(p, false)) child_probe_links(c, task->book, p);
+	else c->n = -1;
+}
+
+static void fix_find_use(BookTask *task, Position *p, const int b, const int k, const ChildProbe *c)
+{
+	int i;
+
+	(void) p;
+	if (c->n < 0) { book_task_push(task, TASK_ITEM(b, k, 0)); return; }
+	for (i = 0; i < c->n; ++i) if (board_probe_end(c->probe + i) == NULL) { book_task_push(task, TASK_ITEM(b, k, 1)); return; }
+}
+
 /**
  * Phase 1 of book_fix: find wrong positions (read only; what is wrong is explained when they are fixed).
  */
 static void book_fix_find(BookTask *task)
 {
-	int b, k;
-	for (b = task->first; b < task->last; ++b) {
-		const PositionArray *a = task->book->array + b;
-		for (k = 0; k < a->n; ++k) {
-			if (!position_check(a->positions + k, false)) book_task_push(task, TASK_ITEM(b, k, 0));
-			else if (position_has_missing_link(a->positions + k, task->book)) book_task_push(task, TASK_ITEM(b, k, 1));
-		}
-		book_task_add_done(task, a->n);
-	}
+	book_walk_children(task, fix_find_start, fix_find_use);
 }
 
 static void book_fix_one_by_one(Book*, int, int, int*, int*);
@@ -4805,36 +5622,15 @@ void book_sort_parallel(Book *book)
 	bprint("done>\n");
 }
 
-/** @brief Mix the bits of a 64-bit value (the last step of splitmix64). */
-static inline unsigned long long hash_mix(unsigned long long x)
+static bool position_kept_after_merge(Position *p, const Book *book)
 {
-	x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
-	x ^= x >> 27; x *= 0x94d049bb133111ebULL;
-	return x ^ (x >> 31);
+	return !position_is_done(p, book);
 }
 
-/**
- * @brief Mix the values of a position read from a book file into a hash (book_merge_file: the positions of the
- * second reading must be the ones checked by the first).
- *
- * @param p Position read.
- * @param h Hash so far.
- * @return the new hash.
- */
-static unsigned long long position_read_hash(const Position *p, unsigned long long h)
+/** @brief Remove the positions 'done' at the current epoch: those that a merge that fails had added. */
+static void book_remove_done(Book *book)
 {
-	const Link *l = position_links(p);
-	int i;
-
-	h = hash_mix(h ^ p->board.player);
-	h = hash_mix(h ^ p->board.opponent);
-	h = hash_mix(h ^ ((unsigned long long) p->n_wins << 32 | p->n_draws));
-	h = hash_mix(h ^ ((unsigned long long) p->n_losses << 32 | p->n_lines));
-	h = hash_mix(h ^ ((unsigned long long) (unsigned char) p->score.value << 40 | (unsigned long long) (unsigned char) p->score.lower << 32
-		| (unsigned long long) (unsigned char) p->score.upper << 24 | (unsigned long long) p->level << 16 | (unsigned long long) p->marks << 8 | p->n_link));
-	h = hash_mix(h ^ ((unsigned long long) (unsigned char) p->leaf.score << 8 | p->leaf.move));
-	for (i = 0; i < p->n_link; ++i) h = hash_mix(h ^ ((unsigned long long) (unsigned char) l[i].score << 8 | l[i].move));
-	return h;
+	book_remove_unless(book, position_kept_after_merge);
 }
 
 /**
@@ -4863,8 +5659,8 @@ bool book_merge_file(Book *dest, const char *file)
 	unsigned char header[2];	// version, release
 	unsigned int i, expected = 0;	// the position count is saved as a 32-bit unsigned int
 	long long n_added = 0, next;
-	unsigned long long hash = 0, checked_hash = 0; // (of the positions read: the file must not change between the two readings)
-	int pass, k;
+	unsigned long long checked_hash = 0; // (hash of the positions read: the file must not change between the two readings)
+	int pass;
 	bool ok = false, use_hints = true;
 
 	if (f == NULL) { error("cannot open %s\n", file); return false; }
@@ -4877,30 +5673,34 @@ bool book_merge_file(Book *dest, const char *file)
 		error("Cannot read book settings from %s\n", file);
 		fclose(f); return false;
 	} }
-	if (!book_stream_open(&stream, f)) { fclose(f); return false; }
 
 	book_clean(dest); // no position of the destination is 'done' at the new epoch
 	merge_hint_free(); // (hints of a merge that was not followed by book_link_parallel)
+	if (!book_stream_open(&stream, f)) { fclose(f); return false; }
+	merge_hint_start(dest);
 
 	for (pass = 0; pass < 2; ++pass) {
-		const long long start = 8 + 2 + sizeof dest->date + sizeof dest->options + sizeof expected;
-		if (pass) book_grow_buckets(dest, (long long) dest->n_nodes + expected); // the source is valid: prepare the destination
+		const long long start = BOOK_HEADER_SIZE;
+		if (pass) {
+			book_grow_buckets(dest, (long long) dest->n_nodes + expected); // the source is valid: prepare the destination
+			merge_hint_start(dest);
+		}
 #ifdef _WIN32
 		if (pass && _fseeki64(f, start, SEEK_SET) != 0) goto merge_end;
 #else
 		if (pass && fseeko(f, start, SEEK_SET) != 0) goto merge_end;
 #endif
 		stream.n = stream.pos = 0;
-		hash = 0;
+		stream.hash = 0;
+		stream.hashed = true;
 		bprint("%s book %s...\r", pass ? "Merging" : "Checking", file);
 		next = real_clock() + 1000;
 		for (i = 0; i < expected; ++i) {
 			if ((i & 0xffff) == 0 && i && book_progress_due(&next)) bprint("%s book %s...%u/%u positions\r", pass ? "Merging" : "Checking", file, i, expected);
-			if (!position_read(&p, &stream)) {
+			if (!position_read(&p, &stream, NULL)) {
 				error("Truncated or damaged opening book %s at position %u/%u\n", file, i, expected);
 				goto merge_end;
 			}
-			hash = position_read_hash(&p, hash);
 			if (pass) {
 				Position *q = book_probe(dest, &p.board);
 				if (q == NULL) {
@@ -4912,8 +5712,10 @@ bool book_merge_file(Book *dest, const char *file)
 					++dest->n_nodes; ++dest->stats.n_nodes; ++n_added;
 				} else if (!position_is_done(q, dest)) { // a position of the destination: remember the source leaf (see book_link_parallel)
 					// (a board of the file that is not the unique one has its leaf in another orientation: no hint)
-					if (use_hints && p.leaf.move != NOMOVE && board_equal(&p.board, &q->board) && (p.leaf.move != q->leaf.move || p.n_link != q->n_link)) {
-						if (!merge_hint_add(position_key(dest, q), &p.leaf, p.level)) { merge_hint_free(); use_hints = false; }
+					// (it is used if the leaf of the destination becomes a link: not if it is the same one, nor if the level is not the same)
+					if (use_hints && p.leaf.move != NOMOVE && p.leaf.move != q->leaf.move && p.level == q->level && board_equal(&p.board, &q->board)) {
+						const unsigned long long key = position_key(dest, q);
+						if (!merge_hint_add(key >> 32, merge_hint_make(key >> 32, (unsigned int) key, &p.leaf, p.level))) { merge_hint_free(); use_hints = false; }
 					}
 				} else {
 					position_free(&p);
@@ -4927,24 +5729,20 @@ bool book_merge_file(Book *dest, const char *file)
 			error(pass ? "%s changed while it was merged: nothing is merged\n" : "Invalid opening book size or position count in %s\n", file);
 			goto merge_end;
 		}
-		if (!pass) checked_hash = hash;
-		else if (hash != checked_hash) {
+		if (!pass) checked_hash = stream.hash;
+		else if (stream.hash != checked_hash) {
 			error("%s changed while it was merged: nothing is merged\n", file);
 			goto merge_end;
 		}
 	}
 	ok = true;
-	if (merge_hint_n) qsort(merge_hint, merge_hint_n, sizeof *merge_hint, merge_hint_cmp);
+	merge_hint_sort();
 
 merge_end:
 	book_stream_close(&stream);
 	fclose(f);
 	if (!ok) merge_hint_free();
-	if (!ok && n_added) { // remove what was added: the destination is left unchanged
-		PositionArray *a;
-		for (a = dest->array; a < dest->array + dest->n; ++a)
-		for (k = 0; k < a->n; ++k) if (position_is_done(a->positions + k, dest)) { book_remove_at(dest, a, k); --k; }
-	}
+	if (!ok && n_added) book_remove_done(dest); // remove what was added: the destination is left unchanged
 	if (ok) dest->need_saving = dest->need_saving || n_added > 0;
 	bprint("Merging book %s...%lld positions added\n", file, n_added);
 	return ok;
@@ -5076,6 +5874,7 @@ static void book_fix_one_by_one(Book *book, int b, int k, int *n_fix, int *n_mis
 			}
 			if (!position_is_ok(p)) {
 				position_fix(p, book);
+				position_array_set_tags(a, k); // (its board may have changed)
 				++*n_fix;
 			} else if (position_has_missing_link(p, book)) {
 				position_remove_links(p, book);
@@ -5164,8 +5963,24 @@ static bool book_fix_unique_boards(Book *book, int *n_fix)
 			book_detach_at(book, a, TASK_INDEX(item));
 		}
 		for (j = 0; j < n; ++j) {
+			unsigned int counts[4] = {0, 0, 0, 0};
+			const bool in_table = position_counts_in_table(moved + j);
+			unsigned long long code;
+			PositionArray *a;
+			if (in_table) { // (the key of the table is the board, which changes)
+				position_get_counts_n(moved + j, book, counts);
+				book_counts_erase(book, &moved[j].board);
+			}
 			position_unique(moved + j);
-			if (book_probe(book, &moved[j].board) != NULL || book_add(book, moved + j) <= 0) position_free(moved + j);
+			code = board_get_hash_code(&moved[j].board);
+			a = book->array + (code & (unsigned long long) (book->n - 1));
+			if (position_array_find(a, &moved[j].board, position_tag(code)) >= 0) {
+				position_free(moved + j);
+			} else { // (there is room for it: see above)
+				position_array_append(a, moved + j, position_tag(code), book);
+				++book->n_nodes; ++book->stats.n_nodes;
+				if (in_table) book_counts_put(book, &moved[j].board, counts);
+			}
 			++*n_fix;
 		}
 	}
@@ -5287,6 +6102,14 @@ static void book_deviate_save_progress(Book *book, const char *file, const long 
 	}
 }
 
+static long long position_unmark(Position *p, const void *mark)
+{
+	const int m = *(const int*) mark;
+	if ((p->marks & m) == 0) return 0;
+	p->marks = (unsigned char) (p->marks & ~m);
+	return 1;
+}
+
 /**
  * @brief Remove a progress mark from every position of a book (the command that set it has ended).
  *
@@ -5296,17 +6119,7 @@ static void book_deviate_save_progress(Book *book, const char *file, const long 
  */
 static long long book_unmark(Book *book, const int mark)
 {
-	PositionArray *a;
-	Position *p;
-	long long n = 0;
-
-	bprint("Fixing book...\r");
-	foreach_position(p, a, book) {
-		if (p->marks & mark) {
-			p->marks = (unsigned char) (p->marks & ~mark);
-			++n;
-		}
-	}
+	const long long n = book_sum(book, position_unmark, &mark);
 	if (n) book->need_saving = true;
 	return n;
 }
@@ -5371,6 +6184,18 @@ void book_deepen(Book *book)
 
 static bool book_correct_concurrent(Book*, const char*, const long long, int*, int*);
 
+static long long position_is_corrected(Position *p, const void *data)
+{
+	(void) data;
+	return position_is_solved(p) && (p->marks & POSITION_MARK_CORRECTED) != 0;
+}
+
+static long long position_is_to_correct(Position *p, const void *data)
+{
+	(void) data;
+	return position_is_solved(p) && (p->marks & POSITION_MARK_CORRECTED) == 0;
+}
+
 /**
  * @brief Correct wrong solved score in the book.
  *
@@ -5397,12 +6222,8 @@ void book_correct_solved(Book *book)
 
 	file_add_ext(options.book_file, ".err", file);
 
-	bprint("Correcting solved positions...\r");
-	foreach_position(p, a, book) {
-		if (position_is_solved(p)) {
-			if (p->marks & POSITION_MARK_CORRECTED) ++n_marked; else ++n_left;
-		}
-	}
+	n_marked = book_sum(book, position_is_corrected, NULL);
+	n_left = book_sum(book, position_is_to_correct, NULL);
 	if (n_marked) bprint("Correcting solved positions: %lld already done by a run that did not end, %lld left\n", n_marked, n_left);
 
 #ifndef BOOK_TEST_CORRECT_OLD
@@ -5510,9 +6331,10 @@ static bool position_copy(Position *dest, const Position *src)
 {
 	*dest = *src;
 	if (src->n_link > POSITION_INLINE_LINKS) {
-		dest->links.array = (Link*) malloc(src->n_link * sizeof (Link));
-		if (dest->links.array == NULL) { dest->n_link = 0; return false; }
-		memcpy(dest->links.array, src->links.array, src->n_link * sizeof (Link));
+		const LinkBlock block = link_store_new(src->n_link);
+		if (block == 0) { dest->n_link = 0; return false; }
+		position_set_block(dest, block);
+		memcpy(link_store_at(block), position_links(src), src->n_link * sizeof (Link));
 	}
 	return true;
 }
@@ -6481,10 +7303,9 @@ static inline bool deviate_total_walkable(const Book *book, const Position *p)
 	return board_count_empties(&p->board) >= book->options.n_empties && !board_is_game_over(&p->board);
 }
 
-/** @return true if loss is the new smallest loss of the position. */
-static inline bool deviate_total_relax(Book *book, Position *p, const int loss)
+/** @return true if loss is the new smallest loss of the position whose visit mark is given. */
+static inline bool deviate_total_relax(unsigned char *v, const int loss)
 {
-	unsigned char *v = book_visit(book, p);
 	const unsigned char mark = (unsigned char) (loss + 1);
 	unsigned char old;
 	do {
@@ -6494,44 +7315,130 @@ static inline bool deviate_total_relax(Book *book, Position *p, const int loss)
 	return true;
 }
 
+/** Positions that a thread of a deviate walk takes at a time, and room for their links. */
+#define DEVIATE_BATCH 32
+#define DEVIATE_PROBES (DEVIATE_BATCH * 8)
+
+/**
+ * @brief The next positions of a deviate walk, with their visit marks and the positions that their links lead to.
+ *
+ * All of them are anywhere in memory: each step asks for what the next one reads, for all the positions of the batch
+ * (see BoardProbe).
+ */
+typedef struct DeviateBatch {
+	Position *position[DEVIATE_BATCH];
+	unsigned char *visit[DEVIATE_BATCH];
+	int n;
+	BoardProbe probe[DEVIATE_PROBES + 256];
+	int from[DEVIATE_PROBES + 256];          /**< position of the batch that the link belongs to */
+	int loss[DEVIATE_PROBES + 256];          /**< loss of the move */
+	Position *child[DEVIATE_PROBES + 256];
+	unsigned char *child_visit[DEVIATE_PROBES + 256];
+	int n_probe;
+} DeviateBatch;
+
+/**
+ * @brief Take the next positions of a list, with their visit marks.
+ * @param batch Positions (out).
+ * @param book Opening book.
+ * @param item List.
+ * @param n Number of positions of the list.
+ */
+static void deviate_batch_take(DeviateBatch *batch, const Book *book, Position **item, const long long n)
+{
+	unsigned int bucket[DEVIATE_BATCH];
+	int i;
+
+	batch->n = (int) MIN(n, (long long) DEVIATE_BATCH);
+	batch->n_probe = 0;
+	for (i = DEVIATE_BATCH; i < 2 * DEVIATE_BATCH && i < n; ++i) PREFETCH(item[i]); // (those of the next batch)
+	for (i = 0; i < batch->n; ++i) {
+		batch->position[i] = item[i];
+		bucket[i] = (unsigned int) (board_get_hash_code(&item[i]->board) & (unsigned long long) (book->n - 1));
+		PREFETCH(book->visit_first + bucket[i]);
+		PREFETCH(book->array + bucket[i]);
+		if (item[i]->n_link > POSITION_INLINE_LINKS) PREFETCH(position_links(item[i]));
+	}
+	for (i = 0; i < batch->n; ++i) {
+		batch->visit[i] = book->visit + book->visit_first[bucket[i]] + (item[i] - book->array[bucket[i]].positions);
+		PREFETCH(batch->visit[i]);
+	}
+}
+
+/** @brief Look for the position that a link of a position of the batch leads to. */
+static inline void deviate_batch_add(DeviateBatch *batch, const Book *book, const int from, const Link *l, const int loss)
+{
+	Board target;
+	board_next(&batch->position[from]->board, l->move, &target);
+	board_probe_start(batch->probe + batch->n_probe, book, &target);
+	batch->from[batch->n_probe] = from;
+	batch->loss[batch->n_probe++] = loss;
+}
+
+/** @brief Get the positions looked for (NULL: not in the book) and their visit marks. */
+static void deviate_batch_children(DeviateBatch *batch, const Book *book)
+{
+	int i;
+
+	for (i = 0; i < batch->n_probe; ++i) board_probe_fetch(batch->probe + i);
+	for (i = 0; i < batch->n_probe; ++i) {
+		batch->child[i] = board_probe_end(batch->probe + i);
+		if (batch->child[i]) PREFETCH(book->visit_first + (batch->probe[i].array - book->array));
+	}
+	for (i = 0; i < batch->n_probe; ++i) if (batch->child[i]) {
+		const PositionArray *a = batch->probe[i].array;
+		batch->child_visit[i] = book->visit + book->visit_first[a - book->array] + (batch->child[i] - a->positions);
+		PREFETCH(batch->child_visit[i]);
+	}
+}
+
 static void* loss_worker_run(void *v)
 {
 	LossWorker *lw = (LossWorker*) v;
 	DeviateWorker *w = &lw->w;
 	Book *book = w->book;
 	const int move_loss = w->a, total_loss = w->b, loss = lw->level;
+	DeviateBatch batch;
+	bool walked[DEVIATE_BATCH];
 	long long k;
-	Board target;
+	int i;
 
-	for (k = lw->first; k < lw->last; ++k) {
-		Position *position = lw->cur[k];
-		const Link *l;
-		int move_error;
+	for (k = lw->first; k < lw->last; k += i) {
+		deviate_batch_take(&batch, book, lw->cur + k, lw->last - k);
+		for (i = 0; i < batch.n && batch.n_probe <= DEVIATE_PROBES; ++i) {
+			const Position *position = batch.position[i];
+			const Link *l;
 
-		if (atomic_load_uchar(book_visit(book, position)) != loss + 1) continue; // reached later with a smaller loss
-
-		foreach_link(l, position) {
-			move_error = position->score.value - l->score;
-			if (0 <= move_error && move_error <= move_loss && loss + move_error <= total_loss) {
-				Position *child;
-				board_next(&position->board, l->move, &target);
-				child = book_probe(book, &target);
-				if (child && deviate_total_walkable(book, child) && deviate_total_relax(book, child, loss + move_error)) {
-					if (!position_list_push(move_error ? lw->next + loss + move_error : &lw->same, child)) w->oom = true;
-				} else if (child && leaf_recalc_bottom(book, child)) {
-					deviate_worker_todo(w, child);
-				}
+			walked[i] = atomic_load_uchar(batch.visit[i]) == loss + 1; // (else: reached later with a smaller loss)
+			if (!walked[i]) continue;
+			foreach_link(l, position) {
+				const int move_error = position->score.value - l->score;
+				if (0 <= move_error && move_error <= move_loss && loss + move_error <= total_loss) deviate_batch_add(&batch, book, i, l, move_error);
 			}
 		}
-
-		if (deviate_walk_all) { // (book fill with loss limits: every position of the walk)
-			deviate_worker_todo(w, position);
-			continue;
+		batch.n = i; // (the others wait for the next batch, if there are too many links)
+		deviate_batch_children(&batch, book);
+		for (i = 0; i < batch.n_probe; ++i) {
+			Position *child = batch.child[i];
+			const int move_error = batch.loss[i];
+			if (child && deviate_total_walkable(book, child) && deviate_total_relax(batch.child_visit[i], loss + move_error)) {
+				if (!position_list_push(move_error ? lw->next + loss + move_error : &lw->same, child)) w->oom = true;
+			} else if (child && leaf_recalc_bottom(book, child)) {
+				deviate_worker_todo(w, child);
+			}
 		}
+		for (i = 0; i < batch.n; ++i) {
+			Position *position = batch.position[i];
+			if (!walked[i]) continue;
+			if (deviate_walk_all) { // (book fill with loss limits: every position of the walk)
+				deviate_worker_todo(w, position);
+				continue;
+			}
 
-		if (w->mode == 2 && position_is_solved(position)) continue;
+			if (w->mode == 2 && position_is_solved(position)) continue;
 
-		if (deviate_total_leaf_selected(position, move_loss, total_loss, loss)) deviate_worker_todo(w, position);
+			if (deviate_total_leaf_selected(position, move_loss, total_loss, loss)) deviate_worker_todo(w, position);
+		}
 	}
 	return NULL;
 }
@@ -6587,7 +7494,7 @@ static bool book_deviate_total_by_loss(Book *book, Position *root, const int mod
 		if (lw[i].next == NULL) ok = false;
 	}
 
-	if (ok && deviate_total_walkable(book, root) && deviate_total_relax(book, root, 0)) ok = position_list_push(level + 0, root);
+	if (ok && deviate_total_walkable(book, root) && deviate_total_relax(book_visit(book, root), 0)) ok = position_list_push(level + 0, root);
 	else if (ok && leaf_recalc_bottom(book, root)) { // (book leaf recalculate4 from a position just under the depth of the book: its leaf, as position_deviate_total)
 		deviate_worker_todo(&lw[0].w, root);
 		if (lw[0].w.oom) ok = false;
@@ -6634,32 +7541,40 @@ static void* depth_worker_run(void *v)
 	const int player_deviation = parity ? w->b : w->a; // the child ply uses the other deviation
 	const int lower = parity ? -w->upper : w->lower, upper = parity ? -w->lower : w->upper;
 	const unsigned char mark = (unsigned char) (parity + 1), child_mark = (unsigned char) ((parity ^ 1) + 1);
+	DeviateBatch batch;
+	bool walked[DEVIATE_BATCH];
 	long long k;
-	Board target;
+	int i;
 
-	for (k = lw->first; k < lw->last && !*w->conflict; ++k) {
-		Position *position = lw->cur[k];
-		const Link *l;
-		unsigned char *visit;
+	for (k = lw->first; k < lw->last && !*w->conflict; k += i) {
+		deviate_batch_take(&batch, book, lw->cur + k, lw->last - k);
+		for (i = 0; i < batch.n && batch.n_probe <= DEVIATE_PROBES; ++i) {
+			Position *position = batch.position[i];
+			unsigned char *visit = batch.visit[i];
+			const Link *l;
 
-		if (!(lower <= position->score.value && position->score.value <= upper && board_count_empties(&position->board) >= book->options.n_empties && !board_is_game_over(&position->board))) {
-			if (leaf_recalc_bottom(book, position) && lower <= position->score.value && position->score.value <= upper) deviate_worker_todo(w, position);
-			continue;
-		}
-		visit = book_visit(book, position);
-		if (atomic_load_uchar(visit) || !atomic_cas_uchar(visit, 0, mark)) {
-			if (atomic_load_uchar(visit) != mark) *w->conflict = true;
-			continue;
-		}
-		foreach_link(l, position) {
-			if (position->score.value - l->score <= player_deviation && lower <= l->score && l->score <= upper) {
-				Position *child;
-				board_next(&position->board, l->move, &target);
-				child = book_probe(book, &target);
-				if (child && atomic_load_uchar(book_visit(book, child)) != child_mark && !position_list_push(&lw->same, child)) w->oom = true;
+			walked[i] = false;
+			if (!(lower <= position->score.value && position->score.value <= upper && board_count_empties(&position->board) >= book->options.n_empties && !board_is_game_over(&position->board))) {
+				if (leaf_recalc_bottom(book, position) && lower <= position->score.value && position->score.value <= upper) deviate_worker_todo(w, position);
+				continue;
+			}
+			if (atomic_load_uchar(visit) || !atomic_cas_uchar(visit, 0, mark)) {
+				if (atomic_load_uchar(visit) != mark) *w->conflict = true;
+				continue;
+			}
+			walked[i] = true;
+			foreach_link(l, position) {
+				if (position->score.value - l->score <= player_deviation && lower <= l->score && l->score <= upper) deviate_batch_add(&batch, book, i, l, 0);
 			}
 		}
-		if (deviate_leaf_selected(position, player_deviation, lower, upper)) deviate_worker_todo(w, position);
+		batch.n = i; // (the others wait for the next batch, if there are too many links)
+		deviate_batch_children(&batch, book);
+		for (i = 0; i < batch.n_probe; ++i) {
+			if (batch.child[i] && atomic_load_uchar(batch.child_visit[i]) != child_mark && !position_list_push(&lw->same, batch.child[i])) w->oom = true;
+		}
+		for (i = 0; i < batch.n; ++i) {
+			if (walked[i] && deviate_leaf_selected(batch.position[i], player_deviation, lower, upper)) deviate_worker_todo(w, batch.position[i]);
+		}
 	}
 	return NULL;
 }
@@ -6753,6 +7668,7 @@ void book_deviate(Book *book, Board *board, const int relative_error, const int 
 			n_diffs = book->stats.n_nodes + book->stats.n_links;
 
 			// Adding positions may relocate the array containing root.
+			book_pool_reclaim(book); // (the buckets that grew left their places in the pool)
 			root = book_probe(book, board);
 			bprint("Book deviate %d %d:\n", relative_error, absolute_error);
 			book_clean(book);
@@ -6762,6 +7678,7 @@ void book_deviate(Book *book, Board *board, const int relative_error, const int 
 			book_expand(book, "Book deviate", file);
 			n_diffs += book->stats.n_nodes + book->stats.n_links;
 
+			book_pool_reclaim(book);
 			root = book_probe(book, board);
 			book_clean(book);
 			book_negamax_position(root, book);
@@ -6804,6 +7721,7 @@ static void book_deviate_total(Book *book, Board *board, const int move_loss, co
 			book_expand(book, name, file);
 			n_diffs = book->stats.n_nodes + book->stats.n_links;
 
+			book_pool_reclaim(book); // (the buckets that grew left their places in the pool)
 			root = book_negamax_from(book, board);
 			book_deviate_save_progress(book, file, n_diffs, &rounds_since_save);
 		} while (n_diffs && !book->failed); // stop if a position cannot be added
@@ -6974,6 +7892,12 @@ static void book_leaf_recalc_search(Book *book, const char *name, const char *tm
 	bprint("%s...%lld/%lld done: %lld scores changed, %lld moves changed\n", name, shared.n_round, book->stats.n_todo, stats->n_score, stats->n_move);
 }
 
+static long long position_is_recalculated(Position *p, const void *data)
+{
+	(void) data;
+	return (p->marks & POSITION_MARK_RECALCULATED) != 0;
+}
+
 /**
  * @brief Search again the leaves that book deviate or book deviate2 reaches (book leaf recalculate, 2, 3, 4).
  *
@@ -7015,13 +7939,11 @@ void book_leaf_recalculate(Book *book, Board *board, const int kind, const int x
 	int i_round;
 	bool complete = true; // every walk got its list of leaves (else the marks are kept, for a new run)
 	long long n_marked = 0;
-	PositionArray *a;
-	Position *p;
 
 	if (kind < 1 || kind > 4 || root == NULL) return;
 	name = names[kind - 1];
 	file_add_ext(options.book_file, exts[kind - 1], file);
-	foreach_position(p, a, book) if (p->marks & POSITION_MARK_RECALCULATED) ++n_marked;
+	n_marked = book_sum(book, position_is_recalculated, NULL);
 	if (n_marked) bprint("%s: %lld leaves already searched again by a run that did not end: they are not searched again\n", name, n_marked);
 	book_clean(book);
 	book_negamax_position(root, book);
@@ -7112,19 +8034,19 @@ static void book_pool_compact(Book *book)
 {
 #if !defined(BOOK_TEST_NO_POOL_COMPACT)
 	PositionArray *a;
-	Position *end = book->pool;
+	Position *end = book_pool_start(book->pool);
 	long long in_pool = 0;
 
 	if (book->pool == NULL) return;
 	for (a = book->array; a < book->array + book->n; ++a) {
-		if (a->size < 0 && a->n > 0) {
+		if (a->in_pool && a->n > 0) {
 			if (a->positions < end) return; // not in the order of the buckets (never the case after book_load): leave the rest as it is
 			if (a->positions != end) memmove(end, a->positions, a->n * sizeof (Position));
 			a->positions = end;
 			end += a->n;
 			in_pool += a->n;
-		} else if (a->size < 0) { // an emptied bucket no longer points into the pool
-			a->positions = NULL; a->size = 0;
+		} else if (a->in_pool) { // an emptied bucket no longer points into the pool
+			a->positions = NULL; a->in_pool = 0;
 		}
 	}
 	book_pool_shrink(book, in_pool);
@@ -7139,7 +8061,8 @@ static void book_pool_compact(Book *book)
  *
  * A bucket of the pool to which a position is added moves to its own block, and its place in the pool
  * is no longer used (as the places of the positions removed). Called when a command that changes the
- * book is over (no position is pointed to then): the kept positions keep their bucket and their index.
+ * book is over, and after each round of book deviate (no position is pointed to then): the kept positions keep
+ * their bucket and their index.
  *
  * @param book opening book.
  */
@@ -7148,14 +8071,27 @@ void book_pool_reclaim(Book *book)
 	if (book->pool != NULL && book->pool_unused > book->pool_size / 4) book_pool_compact(book);
 }
 
+static void remove_links_start(BookTask *task, const Position *p, const int b, const int k, ChildProbe *c)
+{
+	(void) b; (void) k;
+	child_probe_links(c, task->book, p);
+}
+
+static void remove_links_use(BookTask *task, Position *p, const int b, const int k, const ChildProbe *c)
+{
+	int i;
+
+	(void) b; (void) k;
+	for (i = 0; i < c->n; ++i) if (board_probe_end(c->probe + i) == NULL) {
+		if (position_remove_links(p, task->book)) ++task->n_changed;
+		return;
+	}
+}
+
 /** Remove the links to missing positions in a range of buckets (see book_remove_missing_links). */
 static void book_remove_links_range(BookTask *task)
 {
-	int b, k;
-	for (b = task->first; b < task->last; ++b) {
-		PositionArray *a = task->book->array + b;
-		for (k = 0; k < a->n; ++k) if (position_remove_links(a->positions + k, task->book)) ++task->n_changed;
-	}
+	book_walk_children(task, remove_links_start, remove_links_use);
 }
 
 /**
@@ -7237,6 +8173,18 @@ static void book_cut_end(Book *book, const unsigned int n_nodes)
 	bprint("done\n");
 }
 
+static bool position_kept_by_subtree(Position *p, const Book *book)
+{
+	return position_is_done(p, book);
+}
+
+static bool position_kept_by_prune(Position *p, const Book *book)
+{
+	if (!position_is_done(p, book)) return false;
+	p->state &= (unsigned char) ~(PRUNE_SEEN_A | PRUNE_SEEN_B);
+	return true;
+}
+
 /**
  * @brief Prune a book.
  *
@@ -7246,9 +8194,7 @@ static void book_cut_end(Book *book, const unsigned int n_nodes)
  */
 void book_prune(Book *book)
 {
-	PositionArray *a;
 	Position *root = book_root(book);
-	int i;
 
 	if (root) {
 		const unsigned int n_nodes = book->n_nodes;
@@ -7281,11 +8227,7 @@ void book_prune(Book *book)
 		fprintf(stderr, "<subtree-stat visits %lld, marked %lld>\n", book->stats.n_todo, subtree_stat_new);
 #endif
 		SUBTREE_STAT("mark");
-		for (a = book->array; a < book->array + book->n; ++a)
-		for (i = 0; i < a->n; ++i) {
-			if (!position_is_done(a->positions + i, book)) {book_remove_at(book, a, i); --i;}
-			else a->positions[i].state &= (unsigned char) ~(PRUNE_SEEN_A | PRUNE_SEEN_B);
-		}
+		book_remove_unless(book, position_kept_by_prune);
 		book_cut_end(book, n_nodes);
 		bprint("done\n");
 	}
@@ -7300,9 +8242,7 @@ void book_prune(Book *book)
  */
 void book_subtree(Book *book, const Board *board)
 {
-	PositionArray *a;
 	Position *root = book_probe(book, board);
-	int i;
 
 	if (root && board_count_empties(&root->board) < book->options.n_empties - 1) {
 		// nothing is kept under the depth of the book: up to v4.5.5-nikque.12 every position was removed without a word
@@ -7327,8 +8267,7 @@ void book_subtree(Book *book, const Board *board)
 		fprintf(stderr, "<subtree-stat visits %lld, marked %lld>\n", book->stats.n_todo, subtree_stat_new);
 #endif
 		SUBTREE_STAT("mark");
-		for (a = book->array; a < book->array + book->n; ++a)
-		for (i = 0; i < a->n; ++i) if (!position_is_done(a->positions + i, book)) {book_remove_at(book, a, i); --i;}
+		book_remove_unless(book, position_kept_by_subtree);
 		book_cut_end(book, n_nodes);
 	}
 }
@@ -7384,6 +8323,25 @@ void book_enhance(Book *book, Board *board, const int midgame_error, const int e
 	book_store_release(); // (the searches of the positions linked)
 }
 
+static long long position_fingerprint(Position *p, const void *book)
+{
+	const Link *l = position_links(p);
+	unsigned long long h = hash_mix(p->board.player ^ hash_mix(p->board.opponent)), links = 0;
+	unsigned int n[4];
+	int i;
+
+	position_get_counts_n(p, (const Book*) book, n);
+	h = hash_mix(h ^ ((unsigned long long) n[0] << 32 | n[1]));
+	h = hash_mix(h ^ ((unsigned long long) n[2] << 32 | n[3]));
+	h = hash_mix(h ^ ((unsigned long long) (unsigned char) p->score.value << 24
+		| (unsigned long long) (unsigned char) p->score.lower << 16
+		| (unsigned long long) (unsigned char) p->score.upper << 8 | p->marks));
+
+	for (i = 0; i < p->n_link; ++i) links += hash_mix(h ^ ((unsigned long long) (unsigned char) l[i].score << 8 | l[i].move)); // (in any order)
+	return (long long) hash_mix(h ^ links ^ ((unsigned long long) p->level << 24 | (unsigned long long) (unsigned char) p->leaf.score << 16
+		| (unsigned long long) p->leaf.move << 8 | p->n_link));
+}
+
 /**
  * @brief Fingerprint of the saved position data: board, level, progress marks, scores, counts, leaf and links.
  * Position and link order, the save timestamp, and transient search state do not affect it.
@@ -7394,26 +8352,13 @@ void book_enhance(Book *book, Board *board, const int midgame_error, const int e
  */
 unsigned long long book_fingerprint(const Book *book)
 {
-	PositionArray *a;
-	Position *p;
-	unsigned long long sum = 0;
+	return (unsigned long long) book_sum(book, position_fingerprint, book); // (a sum of 64-bit hashes: the order does not matter)
+}
 
-	foreach_position(p, a, book) {
-		const Link *l = position_links(p);
-		unsigned long long h = hash_mix(p->board.player ^ hash_mix(p->board.opponent)), links = 0;
-		int i;
-		const unsigned int n[4] = {p->n_wins, p->n_draws, p->n_losses, p->n_lines};
-		h = hash_mix(h ^ ((unsigned long long) n[0] << 32 | n[1]));
-		h = hash_mix(h ^ ((unsigned long long) n[2] << 32 | n[3]));
-		h = hash_mix(h ^ ((unsigned long long) (unsigned char) p->score.value << 24
-			| (unsigned long long) (unsigned char) p->score.lower << 16
-			| (unsigned long long) (unsigned char) p->score.upper << 8 | p->marks));
-
-		for (i = 0; i < p->n_link; ++i) links += hash_mix(h ^ ((unsigned long long) (unsigned char) l[i].score << 8 | l[i].move)); // (in any order)
-		sum += hash_mix(h ^ links ^ ((unsigned long long) p->level << 24 | (unsigned long long) (unsigned char) p->leaf.score << 16
-			| (unsigned long long) p->leaf.move << 8 | p->n_link));
-	}
-	return sum;
+static long long position_count_links(Position *p, const void *data)
+{
+	(void) data;
+	return p->n_link;
 }
 
 /**
@@ -7424,12 +8369,7 @@ unsigned long long book_fingerprint(const Book *book)
  */
 long long book_count_links(const Book *book)
 {
-	PositionArray *a;
-	Position *p;
-	long long n = 0;
-
-	foreach_position(p, a, book) n += p->n_link;
-	return n;
+	return book_sum(book, position_count_links, NULL);
 }
 
 /**
@@ -7474,7 +8414,7 @@ void book_info(Book *book)
 		}
 	}
 	bprint("Depth: %d\n", 61 - book->options.n_empties);
-	bprint("Memory occupation: %llu\n", (unsigned long long) book->n_nodes * sizeof (Position) + (unsigned long long) book->n * sizeof (PositionArray) + n_links * sizeof (Link));
+	bprint("Memory occupation: %llu\n", (unsigned long long) book->n_nodes * sizeof (Position) + (unsigned long long) book->n * sizeof (PositionArray) + n_links * sizeof (Link) + book_counts_memory(book));
 	bprint("Hash balance: %d < %d < %d\n", min_array, (int) (book->n_nodes / book->n), max_array);
 }
 
@@ -7638,9 +8578,12 @@ static GameStatsMemoEntry* game_stats_memo_find(GameStatsMemo *memo, const Posit
 
 static void position_get_game_stats(Book *book, Position *position, GameStats *stat, GameStatsMemo *memo)
 {
-	stat->n_wins = stat->n_losses = stat->n_draws = stat->n_lines = 0;
+	GameStats own;
 
-	if (position->n_wins == UINT_MAX || position->n_losses == UINT_MAX || position->n_draws == UINT_MAX || position->n_lines == UINT_MAX) {
+	stat->n_wins = stat->n_losses = stat->n_draws = stat->n_lines = 0;
+	position_get_counts(position, book, &own);
+
+	if (own.n_wins == UINT_MAX || own.n_losses == UINT_MAX || own.n_draws == UINT_MAX || own.n_lines == UINT_MAX) {
 		Board target;
 		Link *l;
 		GameStats child;
@@ -7679,10 +8622,7 @@ static void position_get_game_stats(Book *book, Position *position, GameStats *s
 			e->done = true;
 		}
 	} else {
-		stat->n_wins = position->n_wins;
-		stat->n_draws = position->n_draws;
-		stat->n_losses = position->n_losses;
-		stat->n_lines = position->n_lines;
+		*stat = own;
 	}
 }
 
@@ -9016,7 +9956,6 @@ static bool position_has_unlinked_child(const Position *p, const Book *book)
 	unsigned long long moves = board_get_moves(&p->board);
 	Board next;
 	int x;
-#ifndef BOOK_TEST_LINK_NO_PREFETCH
 	ChildProbe c;
 	int i;
 
@@ -9034,21 +9973,7 @@ static bool position_has_unlinked_child(const Position *p, const Book *book)
 		child_probe_add(&c, book, &next, PASS);
 	}
 	child_probe_fetch(&c);
-	for (i = 0; i < c.n; ++i) if (position_array_probe(c.array[i], c.unique + i)) return true;
-#else // test builds: one child after the other
-	if (moves) {
-		foreach_bit(x, moves) {
-			if (!position_has_link(p, x)) {
-				board_next(&p->board, x, &next);
-				if (book_probe(book, &next)) return true;
-			}
-		}
-	} else if (can_move(p->board.opponent, p->board.player) && !position_has_link(p, PASS)) {
-		next.player = p->board.opponent;
-		next.opponent = p->board.player;
-		return book_probe(book, &next) != NULL;
-	}
-#endif
+	for (i = 0; i < c.n; ++i) if (board_probe_end(c.probe + i)) return true;
 	return false;
 }
 
@@ -9907,14 +10832,9 @@ enum {
  */
 static Position* learn_link_child(const Position *position, const Link *link, const Book *book)
 {
-#ifdef BOOK_TEST_NEGAMAX_NO_PREFETCH
-	return negamax_link_target(position, link, book);
-#else
-	Board unique;
-	PositionArray *a = negamax_link_array(position, link, book, &unique);
+	BoardProbe probe;
 
-	return a ? position_array_probe(a, &unique) : NULL;
-#endif
+	return negamax_link_probe(position, link, book, &probe) ? board_probe_end(&probe) : NULL;
 }
 
 /** @return true if a walk looks for this position. */
