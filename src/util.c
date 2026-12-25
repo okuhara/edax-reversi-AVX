@@ -1214,15 +1214,13 @@ int get_cpu_number(void)
 
 #elif defined(__APPLE__) /* should also works on any bsd system */
 
-	int mib[4];
-	size_t len;
+	int mib[2] = {CTL_HW, HW_AVAILCPU};
+	size_t len = sizeof n;	// (it was not set: the call could fail, or write past n)
 
-	mib[0] = CTL_HW;
-	mib[1] = HW_AVAILCPU;
-	sysctl(mib, 2, &n, &len, NULL, 0);
-	if (n < 1) {
-	     mib[1] = HW_NCPU;
-	     sysctl( mib, 2, &n, &len, NULL, 0 );
+	if (sysctl(mib, 2, &n, &len, NULL, 0) != 0 || n < 1) {
+		mib[1] = HW_NCPU;
+		len = sizeof n;
+		if (sysctl(mib, 2, &n, &len, NULL, 0) != 0) n = 1;
 	}
 
 #endif

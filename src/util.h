@@ -197,22 +197,23 @@ void random_seed(Random*, const unsigned long long);
 
   #ifdef __APPLE__ // Mac OS spinlock
 
-	#include <libkern/OSAtomic.h>
+#include <os/lock.h>
 
-	/** Typedef spinlock (=fast mutex) to a personalized type for portability */
-	typedef OSSpinLock SpinLock;
+	/** Typedef spinlock (=fast mutex) to a personalized type for portability. (macOS 10.12: OSSpinLock, used before, is deprecated: a
+	 *  thread that waits on it can keep the one that holds it from running, when they have different priorities, or cores.) */
+	typedef os_unfair_lock SpinLock;
 
 	/** @macro Lock a spinlock with a macro for genericity */
-	#define spin_lock(c) OSSpinLockLock(c)
+	#define spin_lock(c) os_unfair_lock_lock(&(c)->spin)
 
 	/** @macro unlock a spinlock with a macro for genericity */
-	#define spin_unlock(c) OSSpinLockUnlock(c)
+	#define spin_unlock(c) os_unfair_lock_unlock(&(c)->spin)
 
 	/** @macro Initialize a spinlock with a macro for genericity. */
-	#define spin_init(c)  do {*(c) = OS_SPINLOCK_INIT;} while (0)
+	#define spin_init(c)  do {(c)->spin = OS_UNFAIR_LOCK_INIT;} while (0)
 
 	/** @macro Free a spinlock with a macro for genericity. */
-	#define spin_free(c)   // FIXME ?? should this stay empty ?
+	#define spin_free(c) ((void) 0) // (nothing to free)
 
   #elif defined(__USE_XOPEN2K) // Posix spinlock
 
@@ -404,8 +405,9 @@ static inline void atomic_add(volatile unsigned long long *value, long long i)
 #if defined(__GNUC__)
 	// (up to v4.5.5-nikque.15 a "lock xaddq" whose register, written back by xadd, was declared as an input)
 	__atomic_fetch_add(value, i, __ATOMIC_RELAXED);
-#elif defined(USE_MSVC_X64)
-	_InterlockedAdd64(value, i);
+#elif defined(_MSC_VER)
+	// (up to v4.5.5-nikque.37 under a name that nothing defines: the threads lost additions; only the statistics use it)
+	InterlockedExchangeAdd64((volatile LONG64*) value, i);
 #else
 	*value += i;
 #endif
