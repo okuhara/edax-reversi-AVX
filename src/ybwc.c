@@ -109,28 +109,33 @@ void node_free(Node *node)
  * @param move Searched move.
  * @return helper if an helper task has been launch, NULL otherwise.
  */
-static Task* get_helper(Node *parent, Node *node, Move *move)
+static bool get_helper(Node *parent, Node *node, Move *move)
 {
 	Task *task = NULL;
+	bool found = false;
 
-	while (parent && task == NULL) {
-		// is parent available ?
-		if (parent->n_slave < SPLIT_MAX_SLAVES && ybwc_load(&parent->is_waiting) && !ybwc_load(&parent->is_helping)) { // (tested again under the lock)
+	if (parent) {
+		if (ybwc_load(&parent->is_waiting) && !ybwc_load(&parent->is_helping)) { // (tested again under the lock)
 			lock(&parent->lock);
-			if (parent->n_slave < SPLIT_MAX_SLAVES && parent->is_waiting && !parent->is_helping) {
+			if (parent->n_slave && parent->is_waiting && !parent->is_helping && !parent->search->stop) { // (stopped: what is below this node is not needed any more)
 				parent->is_helping = true;
 				task = &parent->help;
-				task_init(task);
+				task_init(task) ;
+				task->is_helping = true;
 				task_set(task, node, move);
+				task->run = true;
+				found = true;
+
 				condition_broadcast(&parent->cond);
 			}
 			unlock(&parent->lock);
+		} else {
+			// if parent node is not available seek for an helper node from grand-parent node
+			found = get_helper(parent->parent, node, move);
 		}
-		// if parent node is not available seek for an helper node from grand-parent node
-		parent = parent->parent;
 	}
 
-	return task;
+	return found;
 }
 
 /**
@@ -168,7 +173,7 @@ bool node_split(Node *node, Move *move)
 	 && (options.split_probe || search->probcut_level == 0)) {  // (search-b: split-probe off, no split inside probcut searches)
 		YBWC_STATS(atomic_add(&statistics.n_split_try, 1);)
 
-		if ((task = get_helper(node->parent, node, move)) != NULL) {
+		if (get_helper(node->parent, node, move)) {
 			YBWC_STATS(atomic_add(&statistics.n_master_helper, 1);)
 			return true;
 		} else if ((task = task_stack_get_idle_task(search->tasks)) != NULL) {
@@ -191,6 +196,19 @@ bool node_split(Node *node, Move *move)
 	return false;
 }
 
+/** Stop the slaves of a node whose scores are not needed any more: a cut was found, or its search is stopped (node locked). */
+static void node_stop_unneeded_slaves(Node *node)
+{
+	int i;
+
+	if ((node->alpha >= node->beta || node->search->stop) && node->n_slave) {
+		for (i = 0; i < node->n_slave; ++i) {
+			search_stop_all(node->slave[i], STOP_PARALLEL_SEARCH);
+			YBWC_STATS(atomic_add(&statistics.n_stopped_slave, 1);)
+		}
+	}
+}
+
 /**
  * @brief Wait for slaves termination.
  *
@@ -203,17 +221,10 @@ bool node_split(Node *node, Move *move)
  */
 void node_wait_slaves(Node* node)
 {
-	int i;
-
 	MSC_VZEROUPPER;
 	lock(&node->lock);
 	// stop slaves ?
-	if ((node->alpha >= node->beta || search_get_state(node->search) != RUNNING) && node->n_slave) {
-		for (i = 0; i < node->n_slave; ++i) {
-			search_stop_all(node->slave[i], STOP_PARALLEL_SEARCH);
-			YBWC_STATS(atomic_add(&statistics.n_stopped_slave, 1);)
-		}
-	}
+	node_stop_unneeded_slaves(node);
 
 	// wait slaves
 	YBWC_STATS(atomic_add(&statistics.n_waited_slave, node->n_slave > 0);)
@@ -223,13 +234,22 @@ void node_wait_slaves(Node* node)
 		condition_wait(&node->cond, &node->lock);
 
 		if (node->is_helping) {
-			assert(node->help.run == false);
+			assert(node->help.run);
+			// The node is not locked during the help task, which may be long: its slaves can end their moves meanwhile
+			// (at the root they record a better move: it was lost when the time ended before the end of the help task).
+			// is_helping stays set, so no other help task is lent, and the slave that is helped cannot leave the node
+			// before the end of the help task.
+			unlock(&node->lock);
 			task_search(&node->help);
+			lock(&node->lock);
 			task_free(&node->help);
 			node->is_helping = false;
 		} else {
 			node->is_waiting = false;
 		}
+		// a slave may have found a cut, or the search have been stopped, since the last test: the search of this thread
+		// is at this node, so whatever stops it makes the other slaves of the node useless
+		node_stop_unneeded_slaves(node);
 	}
 
 	// wake-up master thread!
