@@ -46,7 +46,7 @@
 #define BOOK_DEBUG 0
 static const int BOOK_INFO_RESOLUTION = 100000;
 
-#define clear_line() bprint("                                                                                \r")
+#define clear_line() bprint("%80c\r", ' ')
 
 bool book_verbose = false;
 
@@ -2393,6 +2393,7 @@ static bool board_fill(Board *board, Book *book, int depth)
 				board_restore(board, m);
 			}
 		}
+		MSC_VZEROUPPER;
 		return filled;
 	}
 	return book_probe(book, board) != NULL;
@@ -9163,6 +9164,7 @@ static bool board_fill_plan(Board *board, Book *book, int depth)
 				board_restore(board, m);
 			}
 		}
+		MSC_VZEROUPPER;
 		return filled;
 	}
 	return plan_has_board(book_plan, book, board);

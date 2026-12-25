@@ -530,6 +530,7 @@ void engine_feed_hash(void *v, Board *board, int lower, int upper, const int dep
 			break;
 		}
 	}
+	MSC_VZEROUPPER;
 }
 
 

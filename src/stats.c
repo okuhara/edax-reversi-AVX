@@ -77,7 +77,7 @@ void statistics_print(FILE *f)
 	if (statistics.n_PVS_root) {
 		fprintf(f,   "Search:\n"
 		             "PVS_root          = %12llu\n", statistics.n_PVS_root);
-		fprintf(f,   "PVS+NWS_midgame   = %12llu + %12llu\n", statistics.n_PVS_midgame, statistics.n_NWS_midgame);
+		fprintf(f,   "PVS+NWS_midgame   = %12llu + %llu\n", statistics.n_PVS_midgame, statistics.n_NWS_midgame);
 		fprintf(f,   "PVS_shallow       = %12llu\n", statistics.n_PVS_shallow);
 		fprintf(f,   "search_eval_2     = %12llu", statistics.n_search_eval_2);
 		if (options.n_task == 1 && statistics.time_search_eval_2)
@@ -94,7 +94,11 @@ void statistics_print(FILE *f)
 		fprintf(f,   "NWS_solve_2       = %12llu\n", statistics.n_board_solve_2);
 		fprintf(f,   "NWS_solve_1       = %12llu\n", statistics.n_solve_1);
 		fprintf(f,   "search_solve_0    = %12llu\n", statistics.n_search_solve_0);
-		fprintf(f,   "search_solve      = %12llu\n\n\n", statistics.n_search_solve);
+		fprintf(f,   "search_solve      = %12llu\n\n", statistics.n_search_solve);
+		fprintf(f,   "movelist_get_moves = %11llu", statistics.n_movelist_get_moves);
+		if (options.n_task == 1 && statistics.time_movelist_get_moves)
+			fprintf(f, "  (%llu clk avg)", statistics.time_movelist_get_moves / statistics.n_movelist_get_moves);
+		fputs("\n\n\n", f);
 	}
 
 	if (statistics.n_hash_found) {

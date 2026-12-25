@@ -225,6 +225,7 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 	result->n_nodes = search_count_nodes(search);
 
 	spin_unlock(&result->spin);
+	MSC_VZEROUPPER;
 
 	if (log_is_open(&search_log)) {
 		lock(&search_log.lock);

@@ -101,6 +101,8 @@ typedef struct Statistics {
 	unsigned long long n_search_eval_1;
 	unsigned long long n_search_eval_2;
 	unsigned long long time_search_eval_2;
+	unsigned long long n_movelist_get_moves;
+	unsigned long long time_movelist_get_moves;
 	unsigned long long n_cut_at_move_number[MAX_MOVE];
 	unsigned long long n_nocut_at_move_number[MAX_MOVE];
 	unsigned long long n_best_at_move_number[MAX_MOVE];

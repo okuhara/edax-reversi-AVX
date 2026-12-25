@@ -200,35 +200,49 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	Move *move = movelist->move + 1;
 	vBoard vboard;
 	unsigned long long moves;
-	int x;
-#ifdef AVX512_PREFER512
-	Move *pending = NULL;
-#endif
+	int x, n;
+
+	SEARCH_STATS(++statistics.n_movelist_get_moves;);
+	SEARCH_STATS(statistics.time_movelist_get_moves -= cpu_click(););
 	vboard.bb = *board;
 	moves = vboard_get_moves(vboard);
+#ifdef AVX512_PREFER512	// use double_flip
+	movelist->n_moves = n = bit_count(moves);
+	if (n & 1) {
+		move->x = x = first_bit(moves);
+		move->flipped = vboard_flip(vboard, x);
+		move->cost = 0;
+		previous = previous->next = move++;
+		moves &= moves - 1;
+	}
+	while (moves) {
+		previous = previous->next = move++;
+		previous->x = x = first_bit(moves);
+		moves &= moves - 1;
+		move->x = first_bit(moves);
+		__m512i FF = double_flip(vboard.v2, x, move->x);
+		_mm_storel_epi64((__m128i *) &previous->flipped, _mm512_castsi512_si128(FF));
+		// _mm512_extracti64x4_epi64 is faster than _mm512_extracti64x2_epi64 on Zen 4
+		_mm_storel_epi64((__m128i *) &move->flipped, _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)));
+		previous->cost = move->cost = 0;
+		previous = previous->next = move++;
+		moves &= moves - 1;
+	}
+
+#else
+	n = 0;
 	foreach_bit (x, moves) {
 		move->x = x;
-#ifdef AVX512_PREFER512
-		if (pending) {
-			__m512i FF = double_flip(vboard.v2, x, pending->x);
-			_mm_storel_epi64((__m128i *) &move->flipped, _mm512_castsi512_si128(FF));
-			_mm_storel_epi64((__m128i *) &pending->flipped, _mm512_extracti64x2_epi64(FF, 2));
-			pending = NULL;
-		} else pending = move;
-#else
 		move->flipped = vboard_flip(vboard, x);
-#endif
 		move->cost = 0;
-		previous = previous->next = move;
-		++move;
+		previous = previous->next = move++;
+		++n;
 	}
-#ifdef AVX512_PREFER512
-	if (pending) pending->flipped = vboard_flip(vboard, pending->x);
+	movelist->n_moves = n;
 #endif
 	previous->next = NULL;
-	movelist->n_moves = move - movelist->move - 1;
 	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
-	MSC_VZEROUPPER;
+	SEARCH_STATS(statistics.time_movelist_get_moves += cpu_click(););
 }
 
 /**

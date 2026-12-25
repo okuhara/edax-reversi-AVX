@@ -158,7 +158,7 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 \
 				__m512i FF = double_flip(board0.v2, x0, x);\
 				flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
-				flipped = _mm_cvtsi128_si64(_mm512_extracti64x2_epi64(FF, 2));\
+				flipped = _mm256_cvtsi256_si64(_mm512_extracti64x4_epi64(FF, 1));\
 \
 				if (flipped0 == search->board.opponent)\
 					return SCORE_MIN;	/* wipeout */\
@@ -264,13 +264,13 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 				} while (!(moves & x_to_bit(x)));
 				moves &= ~x_to_bit(x);
 
-				__m512i F8 = double_flip(board0.v2, x0, x);
-				__m128i F1 = _mm512_extracti64x2_epi64(F8, 2);
+				__m512i FF = double_flip(board0.v2, x0, x);
+				__m256i F1 = _mm512_extracti64x4_epi64(FF, 1);
 				__m128i OP0 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x0]));
 				__m128i OP1 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x]));
-				OP0 = _mm_shuffle_epi32(_mm_xor_si128(OP0, _mm512_castsi512_si128(F8)), 0x4e);
-				OP1 = _mm_shuffle_epi32(_mm_xor_si128(OP1, F1), 0x4e);
-				flipped = _mm_cvtsi128_si64(_mm512_castsi512_si128(F8));
+				OP0 = _mm_shuffle_epi32(_mm_xor_si128(OP0, _mm512_castsi512_si128(FF)), 0x4e);
+				OP1 = _mm_shuffle_epi32(_mm_xor_si128(OP1, _mm256_castsi256_si128(F1)), 0x4e);
+				flipped = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));
 				_mm_storeu_si128((__m128i *) &search->board, OP0);
 
 				__m256i MM = double_get_moves(_mm256_inserti128_si256(_mm256_castsi128_si256(OP0), OP1, 1));
@@ -285,7 +285,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 					else if (bestscore > alpha) alpha = bestscore;
 				}
 
-				flipped = _mm_cvtsi128_si64(F1);
+				flipped = _mm256_cvtsi256_si64(F1);
 				_mm_storeu_si128((__m128i *) &search->board, OP1);
 				childmoves = _mm256_extract_epi64(MM, 2);
 
