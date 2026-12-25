@@ -619,6 +619,10 @@ int aspiration_search(Search *search, int alpha, int beta, const int depth, int 
 		search->result->bound[move->x].lower = low;
 		search->result->bound[move->x].upper = high;
 	}
+	if (movelist_is_empty(&search->movelist)) {	// (a pass: the bounds of the stage before are not those of this one either)
+		search->result->bound[PASS].lower = low;
+		search->result->bound[PASS].upper = high;
+	}
 
 	width = 10 - depth; if (width < 1) width = 1;
 	if ((width & 1) && depth == search->eval.n_empties) ++width;
@@ -1119,6 +1123,51 @@ void iterative_deepening(Search *search, int alpha, int beta)
 	}
 	lazy_stop(search);
 	if (search->selectivity > search->options.selectivity) search->selectivity = search->options.selectivity;
+}
+
+/**
+ * @brief Search a position again, at the depth and the selectivity of the search only (Cassio: another window, or a higher level).
+ *
+ * The result is set first, with what the hash tables say of this position: up to now it still held the result of the
+ * search before, which may be of another position, and gave it back when the search was stopped at once.
+ *
+ * @param search Search. Its tables hold the search before of the position.
+ * @param alpha Alpha bound.
+ * @param beta Beta bound.
+ * @param score Score of the search before.
+ */
+void search_again(Search *search, const int alpha, const int beta, const int score)
+{
+	MoveList *const movelist = &search->movelist;
+	Result *const result = search->result;
+	const int selectivity = search->selectivity, verbosity = search->options.verbosity;
+	Move pass = MOVE_PASS, first;
+	HashData found;
+	bool known;
+
+	// only the evaluation, or the end of the game
+	if (search->depth <= 0 || (movelist_is_empty(movelist) && !can_move(search->board.opponent, search->board.player))) {
+		iterative_deepening(search, alpha, beta);
+		return;
+	}
+
+	search->pv_dev[0] = 0;
+	result->move = NOMOVE;
+	result->score = -SCORE_INF;
+	result->depth = -1;
+	result->selectivity = 0;
+	line_init(&result->pv, search->player);
+
+	first = movelist_is_empty(movelist) ? pass : *movelist_first(movelist);
+	known = (hash_get_from_board(&search->pv_table, &search->board, &found) && found.lower == found.upper && found.move[0] == first.x);
+	first.score = search_bound(search, known ? found.lower : score);
+	search->selectivity = known ? MIN(found.wl.c.selectivity, NO_SELECTIVITY) : 0;
+	search->options.verbosity = 0;	// (nothing new: it is not sent)
+	record_best_move(search, &first, SCORE_MIN, SCORE_MAX, known ? MIN(found.wl.c.depth, search->eval.n_empties) : 0, true);
+	search->options.verbosity = verbosity;
+	search->selectivity = selectivity;
+
+	aspiration_search(search, alpha, beta, search->depth, score);
 }
 
 /**

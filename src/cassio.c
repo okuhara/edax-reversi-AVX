@@ -336,6 +336,10 @@ static int engine_open(Search *search, const Board *board, const int player, con
 		search->result->bound[move->x].lower = SCORE_MIN;
 		search->result->bound[move->x].upper = SCORE_MAX;
 	}
+	if (movelist_is_empty(&search->movelist)) {
+		search->result->bound[PASS].lower = SCORE_MIN;
+		search->result->bound[PASS].upper = SCORE_MAX;
+	}
 
 	search->result->n_moves_left = search->result->n_moves = search->movelist.n_moves;
 	search->result->book_move = false;
@@ -582,6 +586,7 @@ static bool skip_search(Engine *engine, int *old_score)
 			if (hash_data.rec.move[0] != NOMOVE) movelist_sort_bestmove(movelist, hash_data.rec.move[0]);
 			else if (hash_data.rec.bounds.lower > SCORE_MIN) return false;
 			bestmove = movelist_first(movelist);
+			if (bestmove == NULL) return false;	// (no move: a pass or the end of the game is not read from the table)
 			bestmove->score = *old_score;
 			record_best_move(search, bestmove, options.alpha, options.beta, search->depth, true);
 			bound =  search->result->bound + bestmove->x;
@@ -647,7 +652,7 @@ double engine_midgame_search(void *v, const char *position, const double alpha, 
 		iterative_deepening(search, options.alpha, options.beta);
 	} else {
 		cassio_debug("aspiration search.\n");
-		aspiration_search(search, options.alpha, options.beta, search->depth, old_score);
+		search_again(search, options.alpha, options.beta, old_score);
 	}
 
 	engine_close(search);
@@ -696,7 +701,7 @@ int engine_endgame_search(void *v, const char *position, const int  alpha, const
 		iterative_deepening(search, options.alpha, options.beta);
 	} else {
 		cassio_debug("aspiration search.\n");
-		aspiration_search(search, options.alpha, options.beta, search->depth, old_score);
+		search_again(search, options.alpha, options.beta, old_score);
 	}
 
 	engine_close(search);

@@ -258,6 +258,7 @@ void search_tell_progress(Search*);
 int PVS_root(Search*, const int, const int, const int);
 int aspiration_search(Search*, int, int, const int, int);
 void iterative_deepening(Search*, int, int);
+void search_again(Search*, const int, const int, const int);
 void* search_run(void*);
 int search_guess(Search*, const Board*);
 void search_stop_all(Search*, const Stop);
