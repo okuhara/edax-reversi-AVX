@@ -1155,8 +1155,10 @@ void search_check_timeout(Search *search)
 
 		if (t > master->time.extra) {
 
-			if (search_get_state(master) != RUNNING) {
-				printf("*** MASTER ALREADY STOPPED FOR ANOTHER REASON (%d) ***\n", search_get_state(master));
+			// (STOP_PARALLEL_CUT: the master runs on after a cut found by a helper; nothing to report. The line is for the
+			// error output: the standard output carries the protocols)
+			if (search_get_state(master) != RUNNING && search_get_state(master) != STOP_PARALLEL_CUT) {
+				fprintf(stderr, "*** MASTER ALREADY STOPPED FOR ANOTHER REASON (%d) ***\n", search_get_state(master));
 			}
 
 			if (!master->time.extended && master->time.can_update) {
