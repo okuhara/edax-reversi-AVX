@@ -247,8 +247,8 @@ void record_best_move(Search *search, const Move *bestmove, const int alpha, con
 		} else x = NOMOVE;
 	}
 
-	result->time = search_time(search);
-	result->n_nodes = search_count_nodes(search);
+	result->time = search_time(search->master);
+	result->n_nodes = search_count_nodes(search->master); // (search may be a helper: its own count is not the search's)
 
 	spin_unlock(&result->spin);
 	MSC_VZEROUPPER;
