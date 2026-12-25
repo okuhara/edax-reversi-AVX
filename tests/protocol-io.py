@@ -19,6 +19,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 TIMEOUT = 30
@@ -183,6 +184,53 @@ class Protocol(unittest.TestCase):
         self.assertIn("(password)", out)
         self.assertIn("[GGS connection closed]", out)
         self.assertNotIn(password, log.read_text(errors="replace"))
+
+    # The end of an earlier match, told after the start of the next one, is not the end of the match being played
+    def test_ggs_end_of_an_earlier_match(self):
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        port = server.getsockname()[1]
+        received = []
+
+        def serve():
+            conn, _ = server.accept()
+            conn.settimeout(TIMEOUT)
+            data = b""
+
+            def wait(text):
+                nonlocal data
+                while text not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                received.append(data)
+                data = b""
+
+            conn.sendall(b": Enter login (yours, or one you'd like to use).\n")
+            wait(b"tester\n")
+            conn.sendall(b": Enter your password.\n")
+            wait(b"Hello!\n")
+            conn.sendall(b"/os: + match .2 1700 tester 1600 opp s8r14 R\nREADY\n")
+            wait(b"tell /os open 0\n")
+            conn.sendall(b"/os: - match .1 1700 tester 1600 opp s8r14 R +2.0\nREADY\n")
+            time.sleep(1)
+            conn.sendall(b"/os: - match .2 1700 tester 1600 opp s8r14 R +2.0\nREADY\n")
+            wait(b"tell /os open 1\n")
+            time.sleep(0.5)
+            conn.close()
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        args = ["-ggs", "-ggs-host", "127.0.0.1", "-ggs-port", str(port), "-ggs-login", "tester", "-ggs-password", "Pw-1a2b3c4d", "-ggs-open", "1"]
+        try:
+            out = self.run_edax(args, b"")
+        finally:
+            thread.join(TIMEOUT)
+            server.close()
+        self.assertIn("[match off of .1 ignored: playing .2]", out)
+        self.assertEqual(out.count("GGS< tell /os open 1"), 1, out)  # (after the end of .2 only)
 
 
 if __name__ == "__main__":

@@ -219,6 +219,178 @@ static void core(int tasks){Search s;init_search(&s,tasks);unsigned long long ch
  if(!m){board_pass(&b);++passes;if(!ref_moves(b))break;continue;}int x=random_move(m);Board next=ref_next(b,x),actual;board_next(&b,x,&actual);if(!board_equal(&next,&actual)){puts("FAIL next");exit(2);}Eval e={0},fresh={0};e.n_empties=board_count_empties(&b);eval_set(&e,&b);eval_update(x,ref_flip(b,x),&e);fresh.n_empties=board_count_empties(&next);eval_set(&fresh,&next);if(memcmp(&e.feature,&fresh.feature,sizeof e.feature)){puts("FAIL incremental eval");exit(2);}b=next;}}
  for(int i=0;i<96;++i){Board b=late_board(1+i%12);int want=ref_solve(b,-65,65);search_cleanup(&s);search_set_board(&s,&b,BLACK);search_set_level(&s,60,board_count_empties(&b));search_run(&s);if(s.result->score!=want){printf("FAIL exact tasks=%d empty=%d expected=%d actual=%d\n",tasks,board_count_empties(&b),want,s.result->score);exit(2);}++exact;}
  printf("PASS core tasks=%d games=300 flip_checks=%llu symmetries=all8 exact_positions=%d empties=1..12 pass_events=%d\n",tasks,checks,exact,passes);search_free(&s);}
+/*
+ * The cases of the version after v4.5.5-nikque.37 (the level told by a search that is stopped, the clock, the hash records,
+ * pondering, Cassio, GGS). With -DBEFORE_38 they also build with the sources of v4.5.5-nikque.37, where they fail.
+ */
+#ifdef BEFORE_38
+#define record_best_move_of(s,m,a,b,d) record_best_move(s,m,a,b,d)
+#define play_is_pondered(p,b) board_equal((b),&(p)->ponder.board)
+#else
+#define record_best_move_of(s,m,a,b,d) record_best_move(s,m,a,b,d,false)
+#endif
+/* a clock that gives the times of a list, then the last one for ever */
+static long long clock_list[4];static int clock_i,clock_n;
+static long long clock_of_list(void){return clock_list[clock_i<clock_n-1?clock_i++:clock_i];}
+/* a clock that goes on by 1 ms each time it is read */
+static long long clock_of_calls(void){static long long now;return ++now;}
+static int case_result_seen,case_result_wrong,case_expected,case_empties;
+static void case_observer(Result *r){
+ ++case_result_seen;
+ if(r->depth>=case_empties&&r->selectivity>=NO_SELECTIVITY&&r->bound[r->move].lower==r->score&&r->bound[r->move].upper==r->score&&r->score!=case_expected)++case_result_wrong;
+}
+/* a thread that waits for the helpers of a node */
+static void *case_wait(void *v){node_wait_slaves((Node*)v);return NULL;}
+static int case_after_37(const char *t)
+{
+ /* a search stopped by its time never tells a wrong score at 100%, at its end or (verbosity 3) on the way. The clock is the count of the nodes: the same with every computer */
+ if(!strcmp(t,"stoplevel")){
+  static const struct{const char *board;int score;}q[]={{"-O-----X-OOO-X-X-OXOOXOX-OXXOOOXOOOOOOOO-OXXX-O--OXXXO--OOOXO--- X",30},{"-X-O-OX-OOOOOX--OX-OXOX-XXXXOO-XXXXXXO--O-XOXX--OOO-X---OOO--X-- X",0},{"---X-O---OO-XOX-OOOO-O-XOXXOOOXXOXXOOO-X-XXOOOX---OOOO------OO-- X",28}};
+  Search s;init_search(&s,1);options.hash_table_size=18;options.nps=100;options.noise=0;search_resize_hashtable(&s);search_set_observer(&s,case_observer);int n=0,full=0,wrong=0;
+  for(int i=0;i<3;++i)for(long long ms=110;ms<400000;ms+=ms/12){
+   Board b;const int turn=board_set(&b,q[i].board);const int e=board_count_empties(&b);case_expected=q[i].score;case_empties=e;
+   search_cleanup(&s);search_set_board(&s,&b,turn);search_set_level(&s,60,e);search_set_move_time(&s,ms);s.options.verbosity=3;search_run(&s);++n;
+   const Result *r=s.result;const int lo=r->bound[r->move].lower,up=r->bound[r->move].upper;
+   if(r->depth>=e&&r->selectivity>=NO_SELECTIVITY){++full;if((lo==r->score&&r->score>q[i].score)||(up==r->score&&r->score<q[i].score))++wrong;}
+   if(r->depth>=e&&r->selectivity>=NO_SELECTIVITY&&s.stop==STOP_END)break;}
+  printf("STOPLEVEL %d searches: %d at 100%%, wrong at the end %d, wrong of %d messages %d (0 expected)\n",n,full,wrong,case_result_seen,case_result_wrong);
+  search_free(&s);if(wrong||case_result_wrong||!full)return 2;}
+ /* the record of the root found before the first search: its level is told only with the score of an exact record, and never above it */
+ else if(!strcmp(t,"firstlevel")){
+  Search s;init_search(&s,1);options.nps=1;int bad=0;Board b;const int turn=board_set(&b,"-O-----X-OOO-X-X-OXOOXOX-OXXOOOXOOOOOOOO-OXXX-O--OXXXO--OOOXO--- X");
+  for(int k=0;k<2;++k){
+   search_cleanup(&s);search_set_board(&s,&b,turn);const int e=s.eval.n_empties;const unsigned long long h=board_get_hash_code(&b);
+   HashStoreData d;memset(&d,0,sizeof d);d.data.wl.c.depth=e;d.data.wl.c.selectivity=k?2:NO_SELECTIVITY;d.data.lower=k?6:-SCORE_MAX;d.data.upper=k?6:40;d.data.move[0]=movelist_first(&s.movelist)->x;d.data.move[1]=NOMOVE;hash_feed(&s.pv_table,&b,h,&d);
+   if(k){Board n;board_next(&b,d.data.move[0],&n);d.data.wl.c.depth=e-1;d.data.wl.c.selectivity=NO_SELECTIVITY;d.data.lower=-SCORE_MAX;d.data.upper=SCORE_MAX;d.data.move[0]=NOMOVE;hash_feed(&s.pv_table,&n,board_get_hash_code(&n),&d);}
+   s.options.keep_date=true;search_set_level(&s,60,e);search_set_move_time(&s,1);search_run(&s);
+   printf("FIRSTLEVEL %s: told %d@%d%%\n",k?"record at 87%, its line at 100%":"record of bounds only at 100%",s.result->depth,selectivity_table[s.result->selectivity].percent);
+   bad+=(s.result->depth>=e&&s.result->selectivity>=NO_SELECTIVITY);}
+  search_free(&s);if(bad)return 2;}
+ /* the time is over between two readings of the clock: a helper does not stop alone */
+ else if(!strcmp(t,"timeoutalone")){
+  Search s,h;init_search(&s,1);search_init(&h);Board b;board_init(&b);search_set_board(&s,&b,BLACK);search_set_move_time(&s,1000);
+  long long (*const clock0)(void)=time_clock;clock_list[0]=0;clock_i=0;clock_n=1;time_clock=clock_of_list;s.stop=RUNNING;s.time.spent=0;search_time_init(&s);
+  HashTable own[3]={h.hash_table,h.pv_table,h.shallow_table};struct TaskStack *tasks=h.tasks;Result *result=h.result;
+  search_clone(&h,&s);h.stop=RUNNING;
+  clock_list[0]=s.time.extra;clock_list[1]=s.time.extra+1;clock_i=0;clock_n=2;search_check_timeout(&h);
+  const bool alone=(h.stop!=RUNNING&&s.stop==RUNNING);
+  search_check_timeout(&h);const bool both=(h.stop==STOP_TIMEOUT&&s.stop==STOP_TIMEOUT);
+  /* the search above has stopped, the helper has not been reached yet */
+  h.stop=RUNNING;search_check_timeout(&h);const bool follows=(h.stop==STOP_TIMEOUT);
+  time_clock=clock0;s.n_child=0;h.hash_table=own[0];h.pv_table=own[1];h.shallow_table=own[2];h.tasks=tasks;h.result=result;h.master=&h;
+  printf("TIMEOUTALONE the helper stops alone: %d (0 expected); then all stop: %d, it follows: %d (1 expected)\n",alone,both,follows);
+  search_free(&h);search_free(&s);if(alone||!both||!follows)return 2;}
+ /* the end of the time while the search goes back to a cut found by a helper: nothing on the standard output */
+ else if(!strcmp(t,"timeoutline")){
+  Search s;init_search(&s,1);Board b;board_init(&b);search_set_board(&s,&b,BLACK);search_set_move_time(&s,1000);
+  long long (*const clock0)(void)=time_clock;clock_list[0]=0;clock_i=0;clock_n=1;time_clock=clock_of_list;s.stop=RUNNING;s.time.spent=0;search_time_init(&s);
+  if(!capture_begin(1))return 2;clock_list[0]=s.time.extra+1;s.stop=STOP_PARALLEL_CUT;search_check_timeout(&s);s.stop=STOP_ON_DEMAND;search_check_timeout(&s);
+  char *out=capture_end();time_clock=clock0;if(!out)return 2;const int n=(int)strlen(out);printf("TIMEOUTLINE %d characters on the standard output (0 expected)\n",n);free(out);search_free(&s);if(n)return 2;}
+ /* a node that passed is not stored at 100% when the depth of 4 was searched with a selectivity */
+ else if(!strcmp(t,"passdepth4")){
+  Search s;init_search(&s,1);int n=0,bad=0;
+  for(int i=0;i<200000&&n<50;++i){
+   Board b=late_board(20+i%16);if(ref_moves(b)==0||board_count_empties(&b)<20)continue;
+   Board p={b.opponent,b.player};if(ref_moves(p)!=0)continue; /* p must pass */
+   search_cleanup(&s);search_set_board(&s,&p,BLACK);search_time_init(&s);s.stop=RUNNING;s.height=1;s.node_type[1]=CUT_NODE;s.selectivity=0;s.probcut_level=0;s.pv_dev[1]=0;Node parent;node_init(&parent,&s,0,1,5,1,NULL);
+   NWS_midgame(&s,0,4,&parent);node_free(&parent);
+   HashData d;if(!hash_get_from_board(&s.hash_table,&p,&d)||d.wl.c.depth!=4)continue;
+   ++n;bad+=(d.wl.c.selectivity>=NO_SELECTIVITY);}
+  printf("PASSDEPTH4 %d passes searched at 4@73%%: stored at 100%%: %d (0 expected)\n",n,bad);search_free(&s);if(bad||n<10)return 2;}
+ /* book feed-hash stores no score at 100% */
+ else if(!strcmp(t,"feedhash")){
+  if(!have_fixture())return 2;Search s;init_search(&s,1);Book b={0};if(!book_load(&b,FIXTURE))return 2;b.search=&s;Position *p;PositionArray *a;Book *bp=&b;int n=0,bad=0;
+  foreach_position(p,a,bp)p->level=60;
+  Board root=book_root(&b)->board;book_feed_hash(&b,&root,&s);
+  foreach_position(p,a,bp){HashData d;if(hash_get_from_board(&s.hash_table,&p->board,&d)){++n;bad+=(d.wl.c.selectivity>=NO_SELECTIVITY);}}
+  printf("FEEDHASH %d positions of level 60 in the hash table, at 100%%: %d (0 expected)\n",n,bad);book_free(&b);search_free(&s);if(bad||!n)return 2;}
+ /* the nodes told by a helper are those of the whole search */
+ else if(!strcmp(t,"helpernodes")){
+  Search s,h;init_search(&s,1);search_init(&h);Board b;board_init(&b);search_set_board(&s,&b,BLACK);search_time_init(&s);s.stop=RUNNING;s.stability_bound.lower=SCORE_MIN;s.stability_bound.upper=SCORE_MAX;
+  HashTable own[3]={h.hash_table,h.pv_table,h.shallow_table};struct TaskStack *tasks=h.tasks;Result *result=h.result;Move *m;
+  foreach_move(m,s.movelist){s.result->bound[m->x].lower=SCORE_MIN;s.result->bound[m->x].upper=SCORE_MAX;}
+  search_clone(&h,&s);s.n_nodes=5000;h.n_nodes=7;m=movelist_first(&s.movelist);m->score=0;record_best_move_of(&h,m,-1,1,4);
+  const unsigned long long told=s.result->n_nodes;s.n_child=0;h.hash_table=own[0];h.pv_table=own[1];h.shallow_table=own[2];h.tasks=tasks;h.result=result;h.master=&h;
+  printf("HELPERNODES told %llu (5000 expected)\n",told);search_free(&h);search_free(&s);if(told!=5000)return 2;}
+ /* a node is not locked while the thread that waits for its helpers helps another one: they can give their scores meanwhile */
+ else if(!strcmp(t,"helplock")){
+  Search s,f;init_search(&s,1);search_init(&f);Board b=late_board(34);while(ref_moves(b)==0)b=late_board(34);
+  search_set_board(&s,&b,BLACK);search_time_init(&s);s.stop=RUNNING;s.height=1;s.selectivity=0;s.probcut_level=0;s.allow_node_splitting=false;s.node_type[1]=ALL_NODE;s.pv_dev[1]=0;s.stability_bound.lower=SCORE_MIN;s.stability_bound.upper=SCORE_MAX;
+  search_set_board(&f,&b,BLACK);search_time_init(&f);f.stop=RUNNING;f.height=2;f.selectivity=NO_SELECTIVITY;f.probcut_level=0;f.allow_node_splitting=false;f.node_type[2]=ALL_NODE;f.pv_dev[2]=0;f.stability_bound=s.stability_bound;
+  Node n,m;node_init(&n,&s,0,1,18,2,NULL);n.height=1;n.slave[0]=&f;n.n_slave=1;
+  node_init(&m,&f,20,21,17,f.movelist.n_moves,&n);m.height=2;Move *move=node_first_move(&m,&f.movelist);
+  Thread w;if(!thread_create(&w,case_wait,&n))return 2;while(!ybwc_load(&n.is_waiting))relax(1);
+  const bool lent=get_helper(&n,&m,move);relax(5);lock(&n);const bool during=(ybwc_load(&m.n_slave)>0);unlock(&n);
+  while(ybwc_load(&m.n_slave)>0)relax(1);
+  relax(20);lock(&n);n.n_slave=0;condition_broadcast(&n);unlock(&n);thread_join(w);node_free(&n);node_free(&m);s.n_child=f.n_child=0;
+  printf("HELPLOCK lent %d, the node is free during the help: %d (1 expected)\n",lent,during);search_free(&f);search_free(&s);if(!lent||!during)return 2;}
+ /* the list of the options: the depths of the sort under their names */
+ else if(!strcmp(t,"dumpsort")){
+  options.inc_sort_depth[PV_NODE]=1;options.inc_sort_depth[CUT_NODE]=2;options.inc_sort_depth[ALL_NODE]=3;if(!capture_begin(1))return 2;options_dump(stdout);char *out=capture_end();if(!out)return 2;
+  const bool ok=strstr(out,"pv = 1, all = 3, cut = 2")!=NULL;free(out);printf("DUMPSORT names right: %d (1 expected)\n",ok);if(!ok)return 2;}
+ /* the pondering searches the position it was launched for, also when its thread starts late */
+ else if(!strcmp(t,"ponderlate")){
+  init_engine(1);options.can_ponder=true;options.level=2;UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);Board b0=play->board,b1;board_next(&b0,37,&b1);
+  search_cleanup(&play->search);lock(&play->ponder);play_ponder(play);relax(50);play->board=b1;play->player=WHITE;unlock(&play->ponder);thread_join(play->ponder.thread);play->ponder.launched=false;
+  const bool right=board_equal(&play->ponder.board,&b0);printf("PONDERLATE the position of the start is searched: %d (1 expected)\n",right);play_free(play);ui_delete(ui);if(!right)return 2;}
+ /* the position pondered is told when its search is set, not before */
+ else if(!strcmp(t,"ponderready")){
+  init_engine(1);options.can_ponder=true;options.level=20;UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);
+  static const char *const game[2]={"--------------------------XXX------OX------X-------------------- O","--O-----OOOO-O--OOOXXO--OOXXXO--OXOXXO---XXXXO----XXX----------- X"};int early=0,seen=0;
+  for(int i=0;i<300;++i){
+   Board b;const int turn=board_set(&b,game[i&1]);play->board=b;play->player=turn;search_cleanup(&play->search); /* (no move is guessed: the position itself is pondered) */
+   play_ponder(play);while(play->state==IS_PONDERING&&!play_is_pondered(play,&b))cpu_pause();
+   if(play->state==IS_PONDERING){++seen;const int n=board_count_empties(&b);early+=!(play->search.movelist.n_moves==get_mobility(b.player,b.opponent)&&play->search.options.depth==MIN(LEVEL[20][n-1].depth+1,n));}
+   play_stop_pondering(play);}
+  printf("PONDERREADY position seen %d times of 300, before its search was set: %d (0 expected)\n",seen,early);play_free(play);ui_delete(ui);if(early||!seen)return 2;}
+ /* the time lost to stop the pondering */
+ else if(!strcmp(t,"ponderstop")){
+  init_engine(1);options.can_ponder=true;options.level=60;UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);clock_t c0;long long least=1000;
+  for(int i=0;i<40;++i){search_cleanup(&play->search);play_ponder(play);relax(30);c0=clock();play_stop_pondering(play);const long long lost=(long long)(clock()-c0)*1000/CLOCKS_PER_SEC;if(lost<least)least=lost;}
+  printf("PONDERSTOP the fastest of 40 stops: %lld ms (less than 8 expected)\n",least);play_free(play);ui_delete(ui);if(least>=8)return 2;}
+ /* Cassio: a position that must pass, found again in the hash table; a search stopped at once gives no result of the position before */
+ else if(!strcmp(t,"cassiopass")){
+  init_engine(1);Engine *e=calloc(1,sizeof *e);e->search=engine_create_search();int n=0;
+  for(int i=0;i<200000&&n<20;++i){
+   Board b=late_board(4+i%6);if(ref_moves(b)==0)continue;Board p={b.opponent,b.player};if(ref_moves(p)!=0)continue;++n;
+   char text[80];const int want=ref_solve(p,-65,65);Board o=late_board(6);while(ref_moves(o)==0)o=late_board(6);
+   for(int k=0;k<3;++k){const int got=engine_endgame_search(e,board_to_string(&p,BLACK,text),-64,64,100);if(got!=want){printf("FAIL Cassio pass expected=%d actual=%d\n",want,got);return 2;}
+    engine_endgame_search(e,board_to_string(&o,BLACK,text),-64,64,100);}}
+  engine_free(e->search);free(e);printf("CASSIOPASS %d positions x 3 searches\n",n);if(!n)return 2;}
+ else if(!strcmp(t,"cassiostop")){
+  init_engine(1);Engine *e=calloc(1,sizeof *e);Search *s=e->search=engine_create_search();char text[80];Board a=late_board(12),b=late_board(20);int stale=0,n=0;long long (*const clock0)(void)=time_clock;time_clock=clock_of_calls;
+  for(int i=0;i<20;++i){
+   do{a=late_board(12);b=late_board(20);}while(ref_moves(a)==0||bit_count(ref_moves(b))<2);
+   search_set_move_time(s,TIME_MAX);engine_midgame_search(e,board_to_string(&b,BLACK,text),-64,64,6,73);search_set_move_time(s,TIME_MAX);engine_endgame_search(e,board_to_string(&a,BLACK,text),-64,64,100);
+   search_set_move_time(s,1);engine_endgame_search(e,board_to_string(&b,BLACK,text),-64,64,100);++n; /* (stopped after 100 readings of the clock) */
+   stale+=(!(ref_moves(b)&x_to_bit(s->result->move))||(s->result->selectivity>=NO_SELECTIVITY&&s->result->depth>=12));}
+  time_clock=clock0;engine_free(e->search);free(e);printf("CASSIOSTOP %d searches stopped at once: the result of the position before %d times (0 expected)\n",n,stale);if(stale)return 2;}
+ /* GGS: a board whose rest comes late is not given up; a line that is no board still is */
+ else if(!strcmp(t,"ggscut")){
+  int ok=1;static const char *const who="|edax (1500) * 1:00/0:00/0:20\n|opp (1500) O 1:00/0:00/0:20\n",
+   *const grid="|\n|   A B C D E F G H\n| 1 - - - - - - - - 1 \n| 2 - - - - - - - - 2 \n| 3 - - - - - - - - 3 \n| 4 - - - O * - - - 4 \n| 5 - - - * O - - - 5 \n| 6 - - - - - - - - 6 \n| 7 - - - - - - - - 7 \n| 8 - - - - - - - - 8 \n|   A B C D E F G H\n|\n|* to move\n";
+  char text[3][2048];
+  sprintf(text[0],"/os: update .7.0 s8r14 K?\n| 1: F5/0.00/1.00\n%s%s",who,grid);
+  sprintf(text[1],"/os: join .7.0 s8r14 K?\n|0\n|move 0 --\n%s%s",who,grid);
+  sprintf(text[2],"/os: join .7.0 s8r14 K?\n|2\n%s%s|  1: F5/0.00/1.00\n|  2: D6/0.00/1.00\n%s%s",who,grid,who,grid);
+  for(int k=0;k<3;++k){
+   const int size=(int)strlen(text[k]);int lines=0,early=0,lost=0;
+   for(int cut=1;cut<size;++cut){
+    if(text[k][cut-1]!='\n')continue; /* cut after each line */
+    ++lines;GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);memcpy(e.buffer,text[k],cut);
+    Text x;text_init(&x);GGSBoard board;memset(&board,0,sizeof board);
+    if(ggs_event_peek(&e,&x)){++early;text_free(&x);}
+    strcat(e.buffer,text[k]+cut);strcat(e.buffer,"READY\n");
+    if(!ggs_event_peek(&e,&x)||!ggs_board(&board,&x))++lost;
+    text_free(&x);free(e.buffer);lock_free(&e);}
+   printf("GGSCUT board %d cut after each of %d lines: given up %d, not read %d (0 expected)\n",k,lines,early,lost);ok=ok&&!early&&!lost;}
+  {GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,"/os: open 1\n");Text x;text_init(&x);
+   const bool told=ggs_event_peek(&e,&x);printf("GGSCUT another message without a next line: told=%d (1 expected)\n",told);ok=ok&&told;text_free(&x);free(e.buffer);lock_free(&e);}
+  if(!ok)return 2;}
+ else return 1;
+ return 0;
+}
+
 int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init();edge_stability_init();const char *t=argv[1];
  if(!strcmp(t,"bool")){bool b=false;options_read("book-usage","abcdef");printf("value=%d\n",b);}
  else if(!strcmp(t,"short")){Base b;base_init(&b);char *p=malloc(2);p[0]='x';p[1]=0;base_load(&b,p);free(p);base_free(&b);}
@@ -639,6 +811,6 @@ int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init()
   c->board->turn='O';ui_ggs_update(ui);Board e;char s2[80];sprintf(s2,"%s O",c->board->board);board_set(&e,s2);int good=(ui->play->player==WHITE&&ui->play->i_game==1&&board_equal(&e,&ui->play->board));
   printf("GGS TURN bad turn: game kept=%d; good turn: game updated=%d\n",bad,good);
   play_free(ui->play);play_free(ui->play+1);free(c);ui_delete(ui);if(!bad||!good)return 2;}
- else return 1;
+ else return case_after_37(t);
  return 0;
 }
