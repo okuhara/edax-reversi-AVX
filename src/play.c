@@ -44,7 +44,7 @@ void play_init(Play *play, Book *book)
 	play->time[1].left = options.time;
 	play->time[1].extra = 0;
 	play->state = IS_WAITING; // (play_new() stops the pondering: there is none yet)
-	play->ponder.launched = false;
+	play->ponder.launched = play->ponder.ready = false;
 	play_new(play);
 	lock_init(&play->ponder.lock);
 	lock_init(&play->no_stop.lock);
@@ -378,7 +378,7 @@ void play_go(Play *play, const bool update)
 				if (search->options.separator) puts(search->options.separator);
 			}
 		}
-	} else if (play->state == IS_PONDERING && board_equal(&play->board, &play->ponder.board)) {
+	} else if (play_is_pondered(play, &play->board)) {
 		play->state = IS_THINKING;
 
 		search->options.verbosity = options.verbosity;
@@ -388,9 +388,10 @@ void play_go(Play *play, const bool update)
 			if (search->options.separator) puts(search->options.separator);
 		}
 
+		lock(&search->clock_set->lock); // (the pondering may be about to set its own clock: see search_run())
 		play_set_search_time(play, search);
-
 		search_time_reset(search, &play->board);
+		unlock(&search->clock_set->lock);
 		if (log_is_open(&xboard_log)) {
 			 fprintf(xboard_log.f, "edax search> cpu: %d\n", options.n_task);
 			 fprintf(xboard_log.f, "edax search> time: spent while pondering = %.2f mini = %.2f; maxi = %.2f; extra = %.2f\n",
@@ -561,8 +562,8 @@ void* play_ponder_run(void *v)
 
 	lock(&play->ponder.lock);
 	if (play->state == IS_PONDERING || play->state == IS_ANALYZING) {
-		board = play->board;
-		player = play->player;
+		board = play->ponder.from_board;
+		player = play->ponder.from_player;
 		search_set_game_time(search, TIME_MAX);
 		search->options.keep_date = (play->state == IS_PONDERING && search->pv_table.date > 0);
 		search->options.ponder_timed = (play->state == IS_PONDERING && options.play_type != EDAX_FIXED_LEVEL);
@@ -576,9 +577,10 @@ void* play_ponder_run(void *v)
 			board_get_move_flip(&board, move.x, &move);
 
 			board_update(&board, &move);
-				play->ponder.board = board;
 				search_set_board(search, &board, player ^ 1);
 				search_set_level(search, play_level(), search->eval.n_empties);
+				play->ponder.board = board;
+				ybwc_store_release(&play->ponder.ready, true);
 				search_run(search);
 				if (options.info && play->state == IS_PONDERING) {
 					fprintf(stderr, "[ponder after %s id.%d: ", move_to_string(move.x, player, m), search->id);
@@ -587,9 +589,10 @@ void* play_ponder_run(void *v)
 				}
 			board_restore(&board, &move);
 		} else {
-			play->ponder.board = board;
 			search_set_board(search, &board, player);
 			search_set_ponder_level(search, play_level(), search->eval.n_empties);
+			play->ponder.board = board;
+			ybwc_store_release(&play->ponder.ready, true);
 			log_print(&xboard_log, "edax (ponder)> start search\n");
 			search_run(search);
 			log_print(&xboard_log, "edax (ponder)> search ended\n");
@@ -611,6 +614,42 @@ void* play_ponder_run(void *v)
 }
 
 /**
+ * @brief Launch the thread that ponders (IS_PONDERING) or analyzes (IS_ANALYZING) the current position.
+ *
+ * The thread searches the position given here, not play->board: when the processors are busy it may start late, while the
+ * main loop already plays the next move on that board (it could read half of a move).
+ *
+ * @param play Play.
+ * @param state State of the play while the thread runs.
+ * @return false if the thread cannot be created (memory exhausted): the play waits (its end was waited for, for ever).
+ */
+bool play_ponder_launch(Play *play, const PlayState state)
+{
+	play->ponder.from_board = play->board;
+	play->ponder.from_player = play->player;
+	ybwc_store(&play->ponder.ready, false);
+	play->state = state;
+	if (thread_create(&play->ponder.thread, play_ponder_run, play)) return play->ponder.launched = true;
+	play->state = IS_WAITING;
+	return false;
+}
+
+/**
+ * @brief Is this position the one that is pondered ?
+ *
+ * The thread of the pondering chooses the position after it has begun: it tells when the position and its search are set.
+ * Until then the answer is no (half of a position could be read, or its search given a time before it had its level).
+ *
+ * @param play Play.
+ * @param board Position.
+ * @return true if the pondering searches it.
+ */
+bool play_is_pondered(const Play *play, const Board *board)
+{
+	return play->state == IS_PONDERING && ybwc_load_acquire(&play->ponder.ready) && board_equal(board, &play->ponder.board);
+}
+
+/**
  * @brief Ponder.
  *
  * Think during opponent time. Activate the thread suspended in
@@ -624,10 +663,8 @@ void play_ponder(Play *play)
 	if (options.can_ponder && play->state == IS_WAITING) {
 		play->ponder.board.player = play->ponder.board.opponent = 0;
 		play->stop_pending = false; // (a stop was for the command that ends)
-		play->state = IS_PONDERING;
 		info("\n[start ponderation]\n");
-		if (thread_create(&play->ponder.thread, play_ponder_run, play)) play->ponder.launched = true;
-		else play->state = IS_WAITING; // no thread (memory exhausted): no pondering (its end was waited for, for ever)
+		play_ponder_launch(play, IS_PONDERING);
 	}
 }
 

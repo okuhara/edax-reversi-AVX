@@ -357,11 +357,9 @@ static void xboard_analyze(Play *play)
 	if (play_is_game_over(play)) return;
 	if (play->state == IS_WAITING) {
 		play->ponder.board.player = play->ponder.board.opponent = 0;
-		play->state = IS_ANALYZING;
 		search_cleanup(&play->search);
 		log_print(&xboard_log, "edax (analyze)> start\n");
-		if (thread_create(&play->ponder.thread, play_ponder_run, play)) play->ponder.launched = true;
-		else play->state = IS_WAITING; // no thread (memory exhausted): no analysis (its end was waited for, for ever)
+		play_ponder_launch(play, IS_ANALYZING);
 	}
 }
 

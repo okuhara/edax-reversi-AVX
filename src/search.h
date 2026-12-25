@@ -146,6 +146,9 @@ typedef struct Search {
 		int move, score;                          /**< best move and its score */
 		bool known;                               /**< the score is exact at this level (else it is a bound, or nothing is read yet) */
 	} whole;                                      /**< the last result with all the moves of the root read (of the master search, under the lock of the result) */
+	struct {
+		Lock lock;                                /**< taken by who sets the time of the move: the search itself, or play_go() when the pondering becomes the search of the move */
+	} clock_set[1];
 } Search;
 
 struct Node;

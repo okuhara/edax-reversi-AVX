@@ -58,6 +58,9 @@ typedef struct Play {
 		Thread thread;         /**< thread. */
 		Lock lock;             /**< lock. */
 		Board board;           /**< pondered position */
+		volatile bool ready;   /**< the pondered position is set, with its search: before that, nobody else reads it (play_is_pondered()) */
+		Board from_board;      /**< the position when the thread was launched: the game may go on before the thread has its first turn */
+		int from_player;       /**< the player on turn there */
 		bool launched;         /**< launched thread */
 		bool verbose;          /**< verbose pondering */
 	} ponder;                  /**< pondering thread */
@@ -84,6 +87,8 @@ void play_stop(Play*);
 void play_no_stop(Play*, const bool);
 void* play_ponder_run(void*);
 void play_ponder(Play*);
+bool play_ponder_launch(Play*, const PlayState);
+bool play_is_pondered(const Play*, const Board*);
 void* play_ponder_loop(void*);
 void play_stop_pondering(Play*);
 void play_update(Play*, Move*);

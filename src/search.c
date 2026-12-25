@@ -574,6 +574,7 @@ void search_init_with(Search *search, const int n_task, const int hash_bits)
 
 	/* lock */
 	spin_init(&search->spin);
+	lock_init(&search->clock_set->lock);
 
 	/* result */
 	search->result = (Result*) malloc(sizeof (Result));
@@ -633,6 +634,7 @@ void search_free(Search *search)
 	task_stack_free(search->tasks);
 	free(search->tasks);
 	spin_free(&search->spin);
+	lock_free(&search->clock_set->lock);
 
 	spin_free(&search->result->spin);
 	free(search->result);
@@ -1101,6 +1103,7 @@ void search_time_reset(Search *search, const Board *initial_board)
  */
 void search_adjust_time(Search *search, const bool once)
 {
+	lock(&search->clock_set->lock); // (play_go() may give the pondering the time of a move meanwhile: see search_run())
 	if (!search->options.time_per_move) {
 		const long long t = MAX(search->time.extra, MAX(search->options.time - search_time(search) - 10, 100) / 2);
 		search->time.mini = MIN(search->time.maxi, t);
@@ -1111,6 +1114,7 @@ void search_adjust_time(Search *search, const bool once)
 			info("\n<Time-adjusted: mini = %.2f; maxi = %.2f; extra = %.2f>\n", 0.001 * search->time.mini,  0.001 * search->time.maxi,  0.001 * search->time.extra);
 		}
 	}
+	unlock(&search->clock_set->lock);
 }
 
 /**

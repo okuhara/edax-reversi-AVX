@@ -873,11 +873,14 @@ static void lazy_start(Search *search, const int depth, const bool selective, co
  */
 static bool root_continue(Search *search)
 {
-	if (search->stop == RUNNING) search_iteration_timed(search);
-	if (search->stop != RUNNING || !search_time_ext_on(search)) return search_continue(search);
+	bool ok;
 
-	search_iteration_done(search);
-	return search_continue(search);
+	lock(&search->clock_set->lock); // (the time of the move may be set meanwhile: see search_run())
+	if (search->stop == RUNNING) search_iteration_timed(search);
+	if (search->stop == RUNNING && search_time_ext_on(search)) search_iteration_done(search);
+	ok = search_continue(search);
+	unlock(&search->clock_set->lock);
+	return ok;
 }
 
 /**
@@ -1148,6 +1151,10 @@ void* search_run(void *v)
 		return NULL;
 	}
 	search->pv_dev[0] = 0;
+	// play_go() gives a pondering that begins the time of the move, from another thread: the options and the clock change
+	// together (this thread could read the endless time of the pondering, and set its clock from it after the other one had
+	// set the clock of the move: the search never ended by the time)
+	lock(&search->clock_set->lock);
 	hurry = (search->stop_pending && ybwc_load(search->stop_pending));
 	per_move = search->options.time_per_move;
 	time_set = search->options.time; time_max = search->options.time_max; time_left = search->options.time_left;
@@ -1158,6 +1165,7 @@ void* search_run(void *v)
 	search->child_nodes = 0;
 	search->time.spent = -search_clock(search);
 	search_time_init(search);
+	unlock(&search->clock_set->lock);
 	if (!search->options.keep_date) {
 		hash_renew(&search->hash_table);
 		hash_renew(&search->pv_table);
