@@ -2341,7 +2341,9 @@ static void board_feed_hash(Board *board, const Book *book, Search *search, cons
 		int move = NOMOVE;
 
 		hash_data.data.draft.c.depth = LEVEL[position->level][n_empties].depth;
-		hash_data.data.draft.c.selectivity = LEVEL[position->level][n_empties].selectivity;
+		// The value of a book position is the best of what its moves and its leaf say, which may come from lower levels: it
+		// is never stored as exact (100 %), even when its bounds meet (they are widened by error margins, which guarantee nothing)
+		hash_data.data.draft.c.selectivity = MIN(LEVEL[position->level][n_empties].selectivity, NO_SELECTIVITY - 1);
 
 		position_get_moves(position, board, &movelist);
 		foreach_move(m, movelist) {
