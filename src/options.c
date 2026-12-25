@@ -797,7 +797,7 @@ void options_dump(FILE *f)
 
 	fprintf(f, "\tsearch options\n");
 	fprintf(f, "\tsize (in number of bits) of the hash table: %d\n", options.hash_table_size);
-	fprintf(f, "\tsorting depth increment: pv = %d, all = %d, cut = %d\n",  options.inc_sort_depth[0], options.inc_sort_depth[1], options.inc_sort_depth[2]);
+	fprintf(f, "\tsorting depth increment: pv = %d, all = %d, cut = %d\n",  options.inc_sort_depth[PV_NODE], options.inc_sort_depth[ALL_NODE], options.inc_sort_depth[CUT_NODE]);
 	fprintf(f, "\ttask number for parallel search: %d\n", options.n_task);
 	fprintf(f, "\tsearch level: %d\n", options.level);
 	fprintf(f, "\tsearch alloted time:"); time_print(options.time, false, f); fprintf(f, "\n");
