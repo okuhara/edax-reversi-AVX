@@ -1455,6 +1455,7 @@ void search_observer(Result *result)
 {
 	result_print(result, stdout);
 	putchar('\n');
+	fflush(stdout);	// (a program that reads the lines gets each one when its iteration ends)
 }
 
 /**
