@@ -296,20 +296,22 @@ static int play_level(void)
  * fail low may stretch it.
  * @param play Play.
  * @param search Search.
+ * @param waited Time of the clock already spent on this move (ms).
  */
-static void play_set_search_time(Play *play, Search *search)
+static void play_set_search_time(Play *play, Search *search, const long long waited)
 {
+	const long long left = MAX(play->time[play->player].left - waited, 1);
+
 	if (options.play_type == EDAX_TIME_PER_MOVE) {
 		search_set_move_time(search, options.time);
 	} else if (options.time_ext && options.play_type == EDAX_TIME_PER_GAME) {
-		const long long left = play->time[play->player].left;
 		long long t, tmax;
 		search_edax_clock(left, board_count_empties(&play->board), search_count_tasks(search), &t, &tmax);
 		// (tmax = t: no room to stretch, but still no iteration that cannot end in time)
 		search_set_move_time_limit(search, t, tmax);
 		search->options.time_left = left;
 	} else {
-		search_set_game_time(search, play->time[play->player].left);
+		search_set_game_time(search, left);
 	}
 }
 
@@ -389,7 +391,7 @@ void play_go(Play *play, const bool update)
 		}
 
 		lock(&search->clock_set->lock); // (the pondering may be about to set its own clock: see search_run())
-		play_set_search_time(play, search);
+		play_set_search_time(play, search, 0);
 		search_time_reset(search, &play->board);
 		unlock(&search->clock_set->lock);
 		if (log_is_open(&xboard_log)) {
@@ -416,8 +418,11 @@ void play_go(Play *play, const bool update)
 		}
 
 	} else {
+		const bool pondering = (play->state == IS_PONDERING);
 
 		play_stop_pondering(play);
+		// (the end of the pondering was waited for with the clock of this move running)
+		const long long waited = (pondering && options.nps <= 0) ? real_clock() + t_real : 0;
 
 		play->state = IS_THINKING;
 
@@ -429,7 +434,7 @@ void play_go(Play *play, const bool update)
 		}
 		search_set_board(search, &play->board, play->player);
 		search_set_level(search, play_level(), search->eval.n_empties);
-		play_set_search_time(play, search);
+		play_set_search_time(play, search, waited);
 
 		search_time_init(search); // redondant ?
 		if (log_is_open(&xboard_log)) {
@@ -668,6 +673,18 @@ void play_ponder(Play *play)
 	}
 }
 
+/** The pondering was told to stop: wait for its end, 10 ms at most (it is then told again: a search that begins forgets a stop that came before it). */
+static void play_wait_ponder(Play *play)
+{
+#if defined(_WIN32) && !defined(USE_PTHREAD)
+	if (play->ponder.launched) WaitForSingleObject(play->ponder.thread, 10); // (a sleep of 10 ms is about 16 ms, although most searches stop in less than one)
+	else relax(10);
+#else
+	int i;
+	for (i = 0; i < 10 && play->state == IS_PONDERING; ++i) relax(1);
+#endif
+}
+
 /**
  * @brief Stop pondering.
  *
@@ -681,7 +698,7 @@ void play_stop_pondering(Play *play)
 	while (play->state == IS_PONDERING) {
 		info("[stop pondering]\n");
 		search_stop_all(&play->search, STOP_PONDERING);
-		relax(10);
+		play_wait_ponder(play);
 	}
 
 	if (play->ponder.launched) {
