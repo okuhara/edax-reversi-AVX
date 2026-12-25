@@ -336,9 +336,9 @@ extern const unsigned long long NEIGHBOUR[];
   #else
 	int first_bit_32(unsigned int);
   #endif
-	// (the bit is removed in unsigned: _r - 1 overflowed with the top bit alone up to v4.5.5-nikque.15)
-	#define foreach_bit(i, b)	(void) i; for (unsigned int _j = 0; _j < sizeof(b) * CHAR_BIT; _j += sizeof(int) * CHAR_BIT) \
-		for (int _r = (b >> _j), i = first_bit_32(_r) + _j; _r; i = first_bit_32(_r = (int) ((unsigned int) _r & ((unsigned int) _r - 1))) + _j)
+	#define foreach_bit(i, b)	unsigned long long _b = b;\
+		for (unsigned int _j = 0; _j < sizeof(b) * CHAR_BIT; _j += sizeof(int) * CHAR_BIT, _b >>= sizeof(int) * CHAR_BIT) \
+			for (unsigned int _r = (unsigned int) _b, i = first_bit_32(_r) + _j; _r; i = first_bit_32(_r &= (_r - 1)) + _j)
 #endif
 
 // popcount
