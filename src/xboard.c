@@ -328,7 +328,7 @@ static void xboard_go(UI *ui, XBoardStats *stats, long long increment)
  */
 void xboard_stop_analyzing(Play *play)
 {
-	while (play->state == IS_ANALYZING) {
+	while (play_state(play) == IS_ANALYZING) {
 		log_print(&xboard_log, "edax (analyze)> stop\n");
 		search_stop_all(&play->search, STOP_PONDERING);
 		relax(10);
@@ -355,7 +355,7 @@ static void xboard_analyze(Play *play)
 	xboard_stop_analyzing(play);
 
 	if (play_is_game_over(play)) return;
-	if (play->state == IS_WAITING) {
+	if (play_state(play) == IS_WAITING) {
 		play->ponder.board.player = play->ponder.board.opponent = 0;
 		search_cleanup(&play->search);
 		log_print(&xboard_log, "edax (analyze)> start\n");

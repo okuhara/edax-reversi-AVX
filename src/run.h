@@ -56,6 +56,9 @@ static inline void atomic_store_uchar(unsigned char *p, const unsigned char v)
 /** @brief Add a number to a count. @return the count before. */
 static inline int atomic_add_int(volatile int *count, const int n) { return (int) _InterlockedExchangeAdd((volatile long*) count, n); }
 static inline int atomic_swap_int(volatile int *p, const int v) { return (int) _InterlockedExchange((volatile long*) p, v); }
+/** Read or write a byte that another thread may write or read at the same time (nothing is said about the other bytes). */
+static inline unsigned char atomic_peek_uchar(const unsigned char *p) { return *(volatile const unsigned char*) p; }
+static inline void atomic_poke_uchar(unsigned char *p, const unsigned char v) { *(volatile unsigned char*) p = v; }
 static inline void* atomic_load_pointer(void *const *p) { return InterlockedCompareExchangePointer((void* volatile*) p, NULL, NULL); }
 static inline void atomic_store_pointer(void **p, void *v) { InterlockedExchangePointer((void* volatile*) p, v); }
 #else
@@ -68,6 +71,9 @@ static inline void atomic_store_uchar(unsigned char *p, const unsigned char v) {
 /** @brief Add a number to a count. @return the count before. */
 static inline int atomic_add_int(volatile int *count, const int n) { return __atomic_fetch_add(count, n, __ATOMIC_RELAXED); }
 static inline int atomic_swap_int(volatile int *p, const int v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQUIRE); }
+/** Read or write a byte that another thread may write or read at the same time (nothing is said about the other bytes). */
+static inline unsigned char atomic_peek_uchar(const unsigned char *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
+static inline void atomic_poke_uchar(unsigned char *p, const unsigned char v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
 static inline void* atomic_load_pointer(void *const *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static inline void atomic_store_pointer(void **p, void *v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 #endif

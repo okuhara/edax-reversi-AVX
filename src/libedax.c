@@ -969,7 +969,7 @@ static void lib_hint_search_init(Play *play)
 
 	play_stop_pondering(play);
 
-	play->state = IS_THINKING;
+	play_set_state(play, IS_THINKING);
 
 	search->options.verbosity = options.verbosity;
 	search_set_board(search, &play->board, play->player);
@@ -1101,7 +1101,7 @@ LIBEDAX_API void edax_get_bookmove(LibedaxMoveList *move_list)
 
 	play_stop_pondering(play);
 
-	play->state = IS_THINKING;
+	play_set_state(play, IS_THINKING);
 
 	if (options.book_allowed && book_get_moves(play->book, &play->board, &moves)) lib_movelist_set(move_list, &moves);
 }
@@ -1124,7 +1124,7 @@ LIBEDAX_API int edax_get_bookmove_with_position(LibedaxMoveList *move_list, Libe
 
 	play_stop_pondering(play);
 
-	play->state = IS_THINKING;
+	play_set_state(play, IS_THINKING);
 
 	if (options.book_allowed) {
 		return lib_book_get_moves_with_position(play->book, &play->board, move_list, position);

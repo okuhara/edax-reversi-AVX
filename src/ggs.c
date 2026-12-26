@@ -1636,8 +1636,8 @@ void ui_loop_ggs(UI *ui) {
 		if (ui_event_peek(ui, &cmd, &param)) {
 			/* stop the search */
 			if (strcmp(cmd, "stop") == 0) {
-				if (ui->play[0].state == IS_THINKING) play_stop(ui->play);
-				else if (ui->play[1].state == IS_THINKING) play_stop(ui->play + 1);
+				if (play_state(ui->play) == IS_THINKING) play_stop(ui->play);
+				else if (play_state(ui->play + 1) == IS_THINKING) play_stop(ui->play + 1);
 
 			/* repeat a cmd <n> times */
 			} else if (strcmp(cmd, "loop") == 0) {

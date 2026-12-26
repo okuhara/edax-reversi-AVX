@@ -44,7 +44,7 @@ void play_init(Play *play, Book *book)
 	play->time[0].extra = 0;
 	play->time[1].left = options.time;
 	play->time[1].extra = 0;
-	play->state = IS_WAITING; // (play_new() stops the pondering: there is none yet)
+	play_set_state(play, IS_WAITING); // (play_new() stops the pondering: there is none yet)
 	play->ponder.launched = play->ponder.ready = false;
 	play_new(play);
 	lock_init(&play->ponder.lock);
@@ -83,7 +83,7 @@ void play_new(Play *play)
 	play->ponder.board.player = play->ponder.board.opponent = 0;
 	search_cleanup(&play->search);
 	play->i_game = play->n_game = 0;
-	play->state = IS_WAITING;
+	play_set_state(play, IS_WAITING);
 	play->result.move = NOMOVE; // missing more initialisation ?
 	play->time[0].left = options.time;
 	play->time[1].left = options.time;
@@ -385,7 +385,7 @@ void play_go(Play *play, const bool update)
 			}
 		}
 	} else if (play_is_pondered(play, &play->board)) {
-		play->state = IS_THINKING;
+		play_set_state(play, IS_THINKING);
 
 		search->options.verbosity = options.verbosity;
 		if (options.verbosity) {
@@ -412,7 +412,7 @@ void play_go(Play *play, const bool update)
 		search->observer(search->result);
 
 		play->result = *search->result;
-		play->state = IS_WAITING;
+		play_set_state(play, IS_WAITING);
 		if (!board_get_move_flip(&play->board, search->result->move, &move) && move.x != PASS) {
 			fatal_error("bad move found: %s\n", move_to_string(move.x, play->player, s_move));
 		}
@@ -422,13 +422,13 @@ void play_go(Play *play, const bool update)
 		}
 
 	} else {
-		const bool pondering = (play->state == IS_PONDERING);
+		const bool pondering = (play_state(play) == IS_PONDERING);
 
 		play_stop_pondering(play);
 		// (the end of the pondering was waited for with the clock of this move running)
 		const long long waited = (pondering && options.nps <= 0) ? real_clock() + t_real : 0;
 
-		play->state = IS_THINKING;
+		play_set_state(play, IS_THINKING);
 
 		search->options.verbosity = options.verbosity;
 		if (options.verbosity) {
@@ -451,7 +451,7 @@ void play_go(Play *play, const bool update)
 
 		search_run(search);
 		play->result = *search->result;
-		play->state = IS_WAITING;
+		play_set_state(play, IS_WAITING);
 		if (!board_get_move_flip(&play->board, search->result->move, &move) && move.x != PASS) {
 			fatal_error("bad move found: %s\n", move_to_string(move.x, play->player, s_move));
 		}
@@ -493,7 +493,7 @@ void play_hint(Play *play, int n)
 
 	play_stop_pondering(play);
 
-	play->state = IS_THINKING;
+	play_set_state(play, IS_THINKING);
 
 	search->options.verbosity = options.verbosity;
 	if (options.verbosity) {
@@ -570,19 +570,19 @@ void* play_ponder_run(void *v)
 	char m[4];
 
 	lock(&play->ponder.lock);
-	if (play->state == IS_PONDERING || play->state == IS_ANALYZING) {
+	if (play_state(play) == IS_PONDERING || play_state(play) == IS_ANALYZING) {
 		board = play->ponder.from_board;
 		player = play->ponder.from_player;
 		search_set_game_time(search, TIME_MAX);
-		search->options.keep_date = (play->state == IS_PONDERING && search->pv_table.date > 0);
-		search->options.ponder_timed = (play->state == IS_PONDERING && options.play_type != EDAX_FIXED_LEVEL);
+		search->options.keep_date = (play_state(play) == IS_PONDERING && search->pv_table.date > 0);
+		search->options.ponder_timed = (play_state(play) == IS_PONDERING && options.play_type != EDAX_FIXED_LEVEL);
 		if (play->ponder.verbose) search->options.verbosity = options.verbosity;
 		else search->options.verbosity = 0;
 
 		move.x = search_guess(search, &board);
 
 		// guess opponent move and start the search
-		if (play->state == IS_PONDERING && move.x != NOMOVE) {
+		if (play_state(play) == IS_PONDERING && move.x != NOMOVE) {
 			board_get_move_flip(&board, move.x, &move);
 
 			board_update(&board, &move);
@@ -591,7 +591,7 @@ void* play_ponder_run(void *v)
 				play->ponder.board = board;
 				ybwc_store_release(&play->ponder.ready, true);
 				search_run(search);
-				if (options.info && play->state == IS_PONDERING) {
+				if (options.info && play_state(play) == IS_PONDERING) {
 					fprintf(stderr, "[ponder after %s id.%d: ", move_to_string(move.x, player, m), search->id);
 					result_print(search->result, stderr);
 					fprintf(stderr, "]\n");
@@ -605,7 +605,7 @@ void* play_ponder_run(void *v)
 			log_print(&xboard_log, "edax (ponder)> start search\n");
 			search_run(search);
 			log_print(&xboard_log, "edax (ponder)> search ended\n");
-			if (options.info && play->state == IS_PONDERING) {
+			if (options.info && play_state(play) == IS_PONDERING) {
 				fprintf(stderr, "[ponder (without move) id.%d: ", search->id);
 				result_print(search->result, stderr);
 				fprintf(stderr, "]\n");
@@ -613,7 +613,7 @@ void* play_ponder_run(void *v)
 		}
 
 		info("[ponderation finished]\n");
-		play->state = IS_WAITING;
+		play_set_state(play, IS_WAITING);
 		search->options.keep_date = false;
 		search->options.ponder_timed = false;
 	}
@@ -637,9 +637,9 @@ bool play_ponder_launch(Play *play, const PlayState state)
 	play->ponder.from_board = play->board;
 	play->ponder.from_player = play->player;
 	ybwc_store(&play->ponder.ready, false);
-	play->state = state;
+	play_set_state(play, state);
 	if (thread_create(&play->ponder.thread, play_ponder_run, play)) return play->ponder.launched = true;
-	play->state = IS_WAITING;
+	play_set_state(play, IS_WAITING);
 	return false;
 }
 
@@ -655,7 +655,7 @@ bool play_ponder_launch(Play *play, const PlayState state)
  */
 bool play_is_pondered(const Play *play, const Board *board)
 {
-	return play->state == IS_PONDERING && ybwc_load_acquire(&play->ponder.ready) && board_equal(board, &play->ponder.board);
+	return play_state(play) == IS_PONDERING && ybwc_load_acquire(&play->ponder.ready) && board_equal(board, &play->ponder.board);
 }
 
 /**
@@ -669,7 +669,7 @@ bool play_is_pondered(const Play *play, const Board *board)
 void play_ponder(Play *play)
 {
 	if (play_is_game_over(play)) return;
-	if (options.can_ponder && play->state == IS_WAITING) {
+	if (options.can_ponder && play_state(play) == IS_WAITING) {
 		play->ponder.board.player = play->ponder.board.opponent = 0;
 		play->stop_pending = false; // (a stop was for the command that ends)
 		info("\n[start ponderation]\n");
@@ -685,7 +685,7 @@ static void play_wait_ponder(Play *play)
 	else relax(10);
 #else
 	int i;
-	for (i = 0; i < 10 && play->state == IS_PONDERING; ++i) relax(1);
+	for (i = 0; i < 10 && play_state(play) == IS_PONDERING; ++i) relax(1);
 #endif
 }
 
@@ -699,7 +699,7 @@ static void play_wait_ponder(Play *play)
  */
 void play_stop_pondering(Play *play)
 {
-	while (play->state == IS_PONDERING) {
+	while (play_state(play) == IS_PONDERING) {
 		info("[stop pondering]\n");
 		search_stop_all(&play->search, STOP_PONDERING);
 		play_wait_ponder(play);

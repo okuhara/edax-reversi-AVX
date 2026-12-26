@@ -17,6 +17,7 @@
 #include "search.h"
 #include "move.h"
 #include "util.h"
+#include "ybwc.h"
 
 /** size of a game record: moves and passes. From any board there are at most 62 moves,
  * and a pass is only recorded before a move: 124 at most (the size was 80, which a game
@@ -39,7 +40,7 @@ typedef struct Play {
 	Move game[PLAY_GAME_SIZE];             /**< game (move sequence). */
 	int i_game;                /**< current move index. */
 	int n_game;                /**< last move index. */
-	volatile PlayState state;  /**< current state */
+	volatile PlayState state;  /**< current state (read and written by the thread that ponders too: with play_state() and play_set_state()) */
 	int level;                 /**< search level */
 	long long clock;           /**< internal clock */
 	struct {
@@ -75,6 +76,11 @@ typedef struct Play {
 
 /* functions */
 void play_init(Play*, Book*);
+/** Read or write the state of a play, that the thread of the pondering reads and writes at the same time (what that thread has found is read
+ * after its end). */
+static inline PlayState play_state(const Play *play) { return ybwc_load(&play->state); }
+static inline void play_set_state(Play *play, const PlayState state) { ybwc_store(&play->state, state); }
+
 void play_free(Play*);
 void play_new(Play*);
 void play_ggs_init(Play*, const char*);

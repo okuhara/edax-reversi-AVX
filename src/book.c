@@ -364,6 +364,12 @@ typedef struct BookCounts {
 static struct { ShortLock busy; char other[60]; } book_counts_busy[BOOK_COUNTS_TABLES];
 static ShortLock book_counts_new = 0; /**< to make the tables of a book */
 
+/** @return the tables of counts of a book (NULL: none yet). A thread that finds them sees them as they were made by another one. */
+static inline BookCounts* book_counts_of(const Book *book)
+{
+	return (BookCounts*) atomic_load_pointer((void *const *) &book->counts);
+}
+
 /** @return the table of a board, from its hash code. */
 static inline unsigned int counts_table_of(const unsigned long long code)
 {
@@ -392,7 +398,16 @@ static CountsEntry* counts_find(const CountsTable *t, const Board *board, const 
 /** @return true if the counts of a position are in the table of its book. */
 static inline bool position_counts_in_table(const Position *position)
 {
-	return position->count[0] == POSITION_COUNTS_IN_TABLE;
+	return atomic_peek_uchar(position->count) == POSITION_COUNTS_IN_TABLE; // (negamax also asks it for a position that another thread computes)
+}
+
+/** @brief Write the counts of a position. */
+static inline void position_put_counts(Position *position, const unsigned int w, const unsigned int d, const unsigned int l, const unsigned int n)
+{
+	position->count[1] = (unsigned char) d;
+	position->count[2] = (unsigned char) l;
+	position->count[3] = (unsigned char) n;
+	atomic_poke_uchar(position->count, (unsigned char) w);
 }
 
 /**
@@ -405,7 +420,7 @@ static void book_counts_put(Book *book, const Board *board, const unsigned int n
 {
 	const unsigned long long code = board_get_hash_code(board);
 	const unsigned int k = counts_table_of(code);
-	BookCounts *counts = (BookCounts*) atomic_load_pointer((void *const *) &book->counts);
+	BookCounts *counts = book_counts_of(book);
 	CountsTable *t;
 	CountsEntry *e;
 
@@ -449,10 +464,11 @@ static void book_counts_erase(Book *book, const Board *board)
 {
 	const unsigned long long code = board_get_hash_code(board);
 	const unsigned int k = counts_table_of(code);
+	BookCounts *const counts = book_counts_of(book);
 	CountsTable *t;
 
-	if (book->counts == NULL) return;
-	t = book->counts->table + k;
+	if (counts == NULL) return;
+	t = counts->table + k;
 	short_lock(&book_counts_busy[k].busy);
 	if (t->size) {
 		CountsEntry *e = counts_find(t, board, code);
@@ -509,10 +525,11 @@ static void position_get_counts_n(const Position *position, const Book *book, un
 	if (position_counts_in_table(position)) {
 		const unsigned long long code = board_get_hash_code(&position->board);
 		const unsigned int k = counts_table_of(code);
+		const BookCounts *const counts = book_counts_of(book);
 		const CountsEntry *e = NULL;
-		if (book->counts == NULL) fatal_error("the game counts of a position are missing\n");
+		if (counts == NULL) fatal_error("the game counts of a position are missing\n");
 		short_lock(&book_counts_busy[k].busy);
-		if (book->counts->table[k].size) e = counts_find(book->counts->table + k, &position->board, code);
+		if (counts->table[k].size) e = counts_find(counts->table + k, &position->board, code);
 		if (e == NULL || counts_entry_is_free(e)) fatal_error("the game counts of a position are missing\n");
 		memcpy(n, e->count, sizeof e->count);
 		short_unlock(&book_counts_busy[k].busy);
@@ -542,14 +559,12 @@ static void position_get_counts(const Position *position, const Book *book, Game
  */
 static void position_set_counts_n(Position *position, Book *book, const unsigned int n[4])
 {
-	int i;
-
 	if (n[0] < POSITION_COUNTS_IN_TABLE && n[1] < POSITION_COUNTS_IN_TABLE && n[2] < POSITION_COUNTS_IN_TABLE && n[3] < POSITION_COUNTS_IN_TABLE) {
 		if (position_counts_in_table(position)) book_counts_erase(book, &position->board);
-		for (i = 0; i < 4; ++i) position->count[i] = (unsigned char) n[i];
+		position_put_counts(position, n[0], n[1], n[2], n[3]);
 	} else {
 		book_counts_put(book, &position->board, n);
-		for (i = 0; i < 4; ++i) position->count[i] = POSITION_COUNTS_IN_TABLE;
+		position_put_counts(position, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE);
 	}
 }
 
@@ -3128,8 +3143,8 @@ static void feed_list_add(FeedList *f, const Board *b, const bool is_pv)
 /** @brief Change the date of a hash table, so that all its entries are older (hash_feed writes the date 1 when the date is 0). */
 static void hash_new_date(HashTable *hash_table)
 {
-	if (hash_table->date == 0) hash_clear(hash_table);
-	hash_clear(hash_table);
+	if (hash_table->date == 0) hash_renew(hash_table);
+	hash_renew(hash_table);
 }
 
 /**
