@@ -103,7 +103,12 @@ static void book_copy(Book *dest, const Book *src)
 	dest->options.midgame_error = src->options.midgame_error;
 	dest->options.endcut_error = src->options.endcut_error;
 	foreach_position(p, a, src) {
+		unsigned int counts[4];
+
 		position_copy(&q, p);
+		position_get_counts_n(p, src, counts); /* (the large counts are in the tables of the book) */
+		q.count[0] = q.count[1] = q.count[2] = q.count[3] = 0;
+		position_set_counts_n(&q, dest, counts);
 		if (book_add(dest, &q) <= 0) position_free(&q);
 	}
 }

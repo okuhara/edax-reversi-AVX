@@ -1020,6 +1020,66 @@ static Position* ba_probe(const BaWork *w, const Board *board, unsigned int *ind
 	return p;
 }
 
+/** How far ahead of its turn an item of a walk is asked for: the item, its position, the places of the next ones, themselves */
+enum { BA_AHEAD_ITEM = 28, BA_AHEAD_POSITION = 20, BA_AHEAD_START = 12, BA_AHEAD_FETCH = 6, BA_AHEAD_RING = 16 };
+
+/**
+ * The positions after the links of the next items of a walk, looked for ahead of their turn: the memory of several items is asked for at the same time
+ * (see BoardProbe). The items are taken in their order, and the walk may add some at the end meanwhile.
+ */
+typedef struct BaAhead {
+	ChildProbe child[BA_AHEAD_RING];
+	long long n_item, n_position, n_start, n_fetch;
+} BaAhead;
+
+/** @brief The items are taken from the number k. */
+static inline void ba_ahead_reset(BaAhead *a, const long long k)
+{
+	a->n_item = a->n_position = a->n_start = a->n_fetch = k;
+}
+
+/**
+ * @brief The positions after the links of an item.
+ *
+ * @param a What is ahead.
+ * @param w Walk.
+ * @param q Queue of the walk.
+ * @param k Number of the item in the list that is read.
+ * @param n Number of items of the list.
+ * @param at at[k]: item of the queue (NULL: k).
+ * @return a place in the book for each link (see ba_ahead_child).
+ */
+static inline const ChildProbe* ba_ahead_next(BaAhead *a, const BaWork *w, const BaQueue *q, const long long k, const long long n, const long long *at)
+{
+	int i;
+
+	for (; a->n_item < MIN(k + BA_AHEAD_ITEM, n); ++a->n_item) PREFETCH(q->item + (at ? at[a->n_item] : a->n_item));
+	for (; a->n_position < MIN(k + BA_AHEAD_POSITION, n); ++a->n_position) PREFETCH(q->item[(at ? at[a->n_position] : a->n_position)].p);
+	for (; a->n_start < MIN(k + BA_AHEAD_START, n); ++a->n_start) {
+		ChildProbe *const c = a->child + a->n_start % BA_AHEAD_RING;
+		c->n = 0;
+		child_probe_links(c, w->book, q->item[at ? at[a->n_start] : a->n_start].p);
+		for (i = 0; i < c->n; ++i) PREFETCH(ba.index.first + (c->probe[i].array - w->book->array));
+	}
+	for (; a->n_fetch < MIN(k + BA_AHEAD_FETCH, n); ++a->n_fetch) child_probe_fetch(a->child + a->n_fetch % BA_AHEAD_RING);
+	return a->child + k % BA_AHEAD_RING;
+}
+
+/** @return the position after the link i of a position, NULL if it is not in the book. */
+static inline Position* ba_ahead_child(const BaWork *w, const ChildProbe *c, const int i, const Position *p, unsigned int *index)
+{
+	Position *child;
+
+	if (i >= c->n) { // (more links than moves: a damaged book)
+		Board target;
+		board_next(&p->board, position_links(p)[i].move, &target);
+		return ba_probe(w, &target, index);
+	}
+	child = board_probe_end(c->probe + i);
+	if (child) *index = ba.index.first[c->probe[i].array - w->book->array] + (unsigned int) (child - c->probe[i].array->positions);
+	return child;
+}
+
 static void ba_todo_reset(BaTodo *t, const bool keep)
 {
 	ba_visit_clear(&t->seen);
@@ -1056,7 +1116,9 @@ static int ba_walk_deviate(BaWork *w, const int which, Position *root, const uns
 	const Book *book = w->book;
 	long long start = 0, end, i;
 	int depth;
+	BaAhead ahead;
 
+	ba_ahead_reset(&ahead, 0);
 	ba_visit_clear(&w->visit);
 	q->n = 0;
 	if (!ba_push(q, root, root_idx, -1, NOMOVE, 0, 0)) return -1;
@@ -1068,6 +1130,7 @@ static int ba_walk_deviate(BaWork *w, const int which, Position *root, const uns
 
 		end = q->n;
 		for (i = start; i < end; ++i) {
+			const ChildProbe *const c = ba_ahead_next(&ahead, w, q, i, end, NULL);
 			Position *p = q->item[i].p;
 			const unsigned int idx = q->item[i].idx;
 			const int v = p->score.value;
@@ -1084,11 +1147,8 @@ static int ba_walk_deviate(BaWork *w, const int which, Position *root, const uns
 			if (!ba_visit_set(&w->visit, idx, mark)) return -1;
 			foreach_link(l, p) {
 				if (v - l->score <= deviation && lo <= l->score && l->score <= up) {
-					Board target;
 					unsigned int ci;
-					Position *child;
-					board_next(&p->board, l->move, &target);
-					child = ba_probe(w, &target, &ci);
+					Position *child = ba_ahead_child(w, c, (int) (l - position_links(p)), p, &ci);
 					if (child && ba_visit_get(&w->visit, ci) != child_mark && !ba_push(q, child, ci, i, l->move, depth + 1, 0)) return -1;
 				}
 			}
@@ -1099,6 +1159,7 @@ static int ba_walk_deviate(BaWork *w, const int which, Position *root, const uns
 			memmove(q->item, q->item + start, (size_t) (q->n - start) * sizeof *q->item);
 			q->n -= start;
 			start = 0;
+			ba_ahead_reset(&ahead, 0);
 		}
 	}
 	return 0;
@@ -1190,13 +1251,16 @@ static int ba_walk_total(BaWork *w, const int which, Position *root, const unsig
 	BaQueue *q = w->q + which;
 	const Book *book = w->book;
 	int L;
+	BaAhead ahead;
 
 	if (!ba_total_start(w, q, root, root_idx, total_loss)) return -1;
 	for (L = 0; L <= total_loss; ++L) {
 		BaList *cur = w->bucket + L;
 		long long k;
+		ba_ahead_reset(&ahead, 0);
 		for (k = 0; k < cur->n; ++k) { // (positions reached with the same loss are added while the list is read)
 			const long long item = cur->v[k];
+			const ChildProbe *const c = ba_ahead_next(&ahead, w, q, k, cur->n, cur->v);
 			Position *p = q->item[item].p;
 			const unsigned int idx = q->item[item].idx;
 			const int depth = q->item[item].depth;
@@ -1209,12 +1273,9 @@ static int ba_walk_total(BaWork *w, const int which, Position *root, const unsig
 			foreach_link(l, p) {
 				move_error = v - l->score;
 				if (0 <= move_error && move_error <= move_loss && L + move_error <= total_loss) {
-					Board target;
 					unsigned int ci;
-					Position *child;
+					Position *child = ba_ahead_child(w, c, (int) (l - position_links(p)), p, &ci);
 					unsigned char old;
-					board_next(&p->board, l->move, &target);
-					child = ba_probe(w, &target, &ci);
 					if (child == NULL || !ba_walkable(book, child)) continue;
 					old = ba_visit_get(&w->visit, ci);
 					if (old && old <= L + move_error + 1) continue;
@@ -1264,13 +1325,16 @@ static long long ba_best_lines(BaWork *w, Position *root, const unsigned int roo
 {
 	BaQueue *q = w->q;
 	long long i, ends = 0;
+	BaAhead ahead;
 
 	*found = false;
 	ba_todo_reset(&w->todo, keep);
 	ba_visit_clear(&w->visit);
 	q->n = 0;
 	if (!ba_visit_set(&w->visit, root_idx, 1) || !ba_push(q, root, root_idx, -1, NOMOVE, 0, 0)) return -1;
+	ba_ahead_reset(&ahead, 0);
 	for (i = 0; i < q->n; ++i) {
+		const ChildProbe *const c = ba_ahead_next(&ahead, w, q, i, q->n, NULL);
 		Position *p = q->item[i].p;
 		const int v = p->score.value, depth = q->item[i].depth;
 		bool next = false;
@@ -1280,11 +1344,8 @@ static long long ba_best_lines(BaWork *w, Position *root, const unsigned int roo
 		if (board_is_game_over(&p->board) || position_is_solved(p)) { *found = true; continue; }
 		foreach_link(l, p) {
 			if (l->score == v) {
-				Board target;
 				unsigned int ci;
-				Position *child;
-				board_next(&p->board, l->move, &target);
-				child = ba_probe(w, &target, &ci);
+				Position *child = ba_ahead_child(w, c, (int) (l - position_links(p)), p, &ci);
 				if (child) {
 					next = true;
 					if (!ba_visit_get(&w->visit, ci) && (!ba_visit_set(&w->visit, ci, 1) || !ba_push(q, child, ci, i, l->move, depth + 1, 0))) return -1;
@@ -3039,7 +3100,7 @@ static int ba_bestlines(BaJob *job, const BaParams *prm)
 		ba_print("@end id=%d lines=0 ends=0 incomplete=0 incomplete_ends=0 positions=0 written=0 ms=%lld\n", job->id, real_clock() - t);
 		return 0;
 	}
-	if (prm->file[0] && (f = book_text_create(prm->file, &tmp)) == NULL) {
+	if (prm->file[0] && (f = book_text_create(prm->file, &tmp, "w")) == NULL) {
 		ba_work_free(&w);
 		ba_print("@error id=%d word=file\n@end id=%d error=1\n", job->id, job->id);
 		return 0;
@@ -3138,6 +3199,7 @@ static bool ba_export_marks(BaWork *w, Position *root, const unsigned int root_i
 	BaVisit walked;
 	int which;
 	bool ok = true;
+	BaAhead ahead;
 
 	ba_visit_init(&walked, ba.index.n);
 	if (base != BA_DEVIATE && w->q[0].n == 0) ok = ba_push(w->q, root, root_idx, -1, NOMOVE, 0, 0); // (a root that is not walked)
@@ -3147,7 +3209,9 @@ static bool ba_export_marks(BaWork *w, Position *root, const unsigned int root_i
 		long long i;
 
 		ba_visit_clear(&walked);
+		ba_ahead_reset(&ahead, 0);
 		for (i = 0; ok && i < q->n; ++i) {
+			const ChildProbe *const c = ba_ahead_next(&ahead, w, q, i, q->n, NULL);
 			const BaItem it = q->item[i]; // (q->item may move: ba_push below)
 			Position *p = it.p;
 			const int v = p->score.value;
@@ -3162,10 +3226,8 @@ static bool ba_export_marks(BaWork *w, Position *root, const unsigned int root_i
 				ok = ba_visit_set(&walked, it.idx, 1);
 				foreach_link(l, p) {
 					if (ok && v - l->score <= deviation && lo <= l->score && l->score <= up) {
-						Board target;
 						unsigned int ci;
-						board_next(&p->board, l->move, &target);
-						if (ba_probe(w, &target, &ci)) { ok = ba_visit_set(mark, it.idx, ba_visit_get(mark, it.idx) | BA_EXPORT_ON); break; }
+						if (ba_ahead_child(w, c, (int) (l - position_links(p)), p, &ci)) { ok = ba_visit_set(mark, it.idx, ba_visit_get(mark, it.idx) | BA_EXPORT_ON); break; }
 					}
 				}
 			} else { // (as ba_walk_total: the item of the smallest loss is the one walked; the next positions not walked are added)
@@ -3174,11 +3236,8 @@ static bool ba_export_marks(BaWork *w, Position *root, const unsigned int root_i
 				foreach_link(l, p) {
 					const int move_error = v - l->score;
 					if (ok && 0 <= move_error && move_error <= x && it.loss + move_error <= y) {
-						Board target;
 						unsigned int ci;
-						Position *child;
-						board_next(&p->board, l->move, &target);
-						child = ba_probe(w, &target, &ci);
+						Position *child = ba_ahead_child(w, c, (int) (l - position_links(p)), p, &ci);
 						if (child == NULL) continue;
 						ok = ba_visit_set(mark, it.idx, ba_visit_get(mark, it.idx) | BA_EXPORT_ON);
 						if (ok && !ba_walkable(book, child)) ok = ba_push(q, child, ci, i, l->move, it.depth + 1, it.loss + move_error);
@@ -3212,6 +3271,12 @@ static int ba_export_ref_cmp(const void *a, const void *b)
 	return (x > y) - (x < y);
 }
 
+#define BA_PICK_LESS(a, b) ((a).idx != (b).idx ? (a).idx < (b).idx : (a).key != (b).key ? (a).key < (b).key : (a).ref < (b).ref)
+#define BA_REF_LESS(a, b) ((a) < (b))
+// (all the items are different: any sort gives the same order)
+DEFINE_SORT(ba_picks_sort, BaExportPick, BA_PICK_LESS, ba_export_pick_cmp)
+DEFINE_SORT(ba_refs_sort, long long, BA_REF_LESS, ba_export_ref_cmp)
+
 /**
  * @brief The line of each position of the lines of the walks: the fewest moves (book deviate), the smallest
  * accumulated loss (deviate2, deviate3), then the first reached; in the order of the walks.
@@ -3235,14 +3300,102 @@ static bool ba_export_order(const BaWork *w, const int base, BaList *order)
 			pick[k].ref = ((long long) which << 40) | i;
 		}
 	}
-	qsort(pick, (size_t) n, sizeof *pick, ba_export_pick_cmp);
+	ba_picks_sort(pick, n);
 	for (k = 0; k < n; ++k) {
 		if (k > 0 && pick[k].idx == pick[k - 1].idx) continue;
 		if (!ba_list_push(order, pick[k].ref)) { free(pick); return false; }
 	}
 	free(pick);
-	qsort(order->v, (size_t) order->n, sizeof *order->v, ba_export_ref_cmp);
+	ba_refs_sort(order->v, order->n);
 	return true;
+}
+
+enum { BA_LINES_PIECE = 1024 };
+
+/** What the threads that write lines to the memory share. */
+typedef struct BaLines {
+	size_t (*line)(const void*, const long long, char*);
+	const void *data;
+	long long first, n;        /**< first line, number of lines */
+	size_t most;               /**< characters of a line, at most */
+	char *text;
+	size_t *size;              /**< characters of each piece */
+} BaLines;
+
+static void ba_lines_run(void *v, const int p)
+{
+	const BaLines *l = (const BaLines*) v;
+	char *const start = l->text + (size_t) p * BA_LINES_PIECE * l->most, *s = start;
+	long long i;
+
+	for (i = (long long) p * BA_LINES_PIECE; i < MIN(l->n, (p + 1LL) * BA_LINES_PIECE); ++i) s += l->line(l->data, l->first + i, s);
+	l->size[p] = (size_t) (s - start);
+}
+
+/**
+ * @brief Write lines to a file opened in binary mode: line(data, i, text) makes the line i, with its end of line. The threads make
+ * them, the calling one writes them in their order.
+ *
+ * @param f File.
+ * @param n Number of lines.
+ * @param most Characters of a line, at most.
+ * @param line Function: it returns the number of characters.
+ * @param data Given to line.
+ * @return the number of lines written, fewer than n if they cannot be.
+ */
+static long long ba_write_lines(FILE *f, const long long n, const size_t most, size_t (*line)(const void*, const long long, char*), const void *data)
+{
+	const int n_pieces = (int) MAX(1LL, MIN((n + BA_LINES_PIECE - 1) / BA_LINES_PIECE, book_walk_threads() * 4LL));
+	BaLines l;
+	int used, p;
+
+	l.line = line;
+	l.data = data;
+	l.most = most;
+	l.size = (size_t*) malloc(n_pieces * sizeof *l.size);
+	l.text = (char*) malloc((size_t) n_pieces * BA_LINES_PIECE * most);
+	l.first = 0;
+	while (l.size && l.text && l.first < n) {
+		l.n = MIN(n - l.first, (long long) n_pieces * BA_LINES_PIECE);
+		used = (int) ((l.n + BA_LINES_PIECE - 1) / BA_LINES_PIECE);
+		book_run_each(used, ba_lines_run, &l);
+		for (p = 0; p < used; ++p) if (fwrite(l.text + (size_t) p * BA_LINES_PIECE * most, 1, l.size[p], f) != l.size[p]) break;
+		if (p < used) break;
+		l.first += l.n;
+	}
+	free(l.size);
+	free(l.text);
+	return l.first;
+}
+
+/** @brief End a line of a file opened in binary mode, as in a text file. @return the number of characters of the line. */
+static size_t ba_end_line(char *s, size_t n)
+{
+#ifdef _WIN32
+	s[n++] = '\r';
+#endif
+	s[n++] = '\n';
+	return n;
+}
+
+/** The lines of book_deviate_export */
+typedef struct BaExportLines {
+	const Board *board;        /**< current position */
+	const char *line;          /**< moves before it */
+	size_t n_line;             /**< their number of characters */
+	const BaQueue *q;
+	const long long *ref;      /**< walk << 40 | item, for each line */
+} BaExportLines;
+
+static size_t ba_export_line(const void *v, const long long i, char *s)
+{
+	const BaExportLines *x = (const BaExportLines*) v;
+	const long long ref = x->ref[i];
+	Board b = *x->board;
+
+	if (x->n_line) memcpy(s, x->line, x->n_line);
+	ba_line(x->q + (ref >> 40), ref & ((1LL << 40) - 1), &b, false, s + x->n_line); // (from the current position, without the passes)
+	return ba_end_line(s, x->n_line + strlen(s + x->n_line));
 }
 
 /**
@@ -3288,7 +3441,7 @@ long long book_deviate_export(Book *book, const Board *board, const char *line, 
 		warn("total loss %d reduced to %d\n", y, VISIT_LOSS_MAX);
 		y = VISIT_LOSS_MAX;
 	}
-	f = book_text_create(file, &tmp); // (written under another name, then renamed)
+	f = book_text_create(file, &tmp, "wb"); // (written under another name, then renamed)
 	if (f == NULL) {
 		printf("ERROR: book %s %d %d export: cannot write the file %s\n", name, x, y, file);
 		return -1;
@@ -3310,26 +3463,29 @@ long long book_deviate_export(Book *book, const Board *board, const char *line, 
 	ba_visit_init(&mark, ba.index.n);
 	root = ba_probe(&w, board, &root_idx);
 	ok = root == NULL || ba_expansions(&w, root, root_idx, base, x, y, true) >= 0;
-	if (ok && root) ok = ba_export_marks(&w, root, root_idx, base, x, y, &mark) && ba_export_order(&w, base, &order);
+	if (ok && root) ok = ba_export_marks(&w, root, root_idx, base, x, y, &mark);
+	if (ok && root) ok = ba_export_order(&w, base, &order);
 	if (ok && root) {
-		static char buffer[1 << 20];
-		char s[1024];
-		setvbuf(f, buffer, _IOFBF, sizeof buffer);
-		for (k = 0; k < order.n; ++k) {
+		BaExportLines x;
+		long long n = 0;
+		for (k = 0; k < order.n; ++k) { // the lines to write (order keeps them only)
 			const long long ref = order.v[k], item = ref & ((1LL << 40) - 1);
 			const BaQueue *q = w.q + (ref >> 40);
 			const BaItem *it = q->item + item;
 			const unsigned char m = ba_visit_get(&mark, it->idx);
-			Board b = *board;
 			if (which == BOOK_EXPORT_ENDS && (m & BA_EXPORT_ON)) continue;
 			if (which == BOOK_EXPORT_LEAF && !ba_visit_get(&w.todo.seen, it->idx)) continue; // (a leaf to expand)
 			// (the passes are not written: after a pass, the line of the position before it, already written, is the same)
 			if (it->move == PASS && it->parent >= 0 && (ba_visit_get(&mark, q->item[it->parent].idx) & BA_EXPORT_WRITTEN)) continue;
 			if (!ba_visit_set(&mark, it->idx, m | BA_EXPORT_WRITTEN)) { ok = false; break; }
-			ba_line(q, item, &b, false, s); // (from the current position, without the passes)
-			if (fprintf(f, "%s%s\n", line ? line : "", s) < 0) break;
-			++written;
+			order.v[n++] = ref;
 		}
+		x.board = board;
+		x.line = line;
+		x.n_line = line ? strlen(line) : 0;
+		x.q = w.q;
+		x.ref = order.v;
+		written = ba_write_lines(f, n, x.n_line + 1024 + 2, ba_export_line, &x);
 	}
 	ok = book_text_commit(f, tmp, file, ok); // (the former file is kept if this one is not complete)
 	f = NULL;

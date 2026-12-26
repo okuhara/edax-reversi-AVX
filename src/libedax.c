@@ -393,6 +393,7 @@ static int lib_i_links = 0;
 static void lib_position_set(LibedaxPosition *dst, const Position *p, const Book *book)
 {
 	const Link *l = position_links(p);
+	GameStats count;
 	LibedaxLink *link = lib_links[lib_i_links = (lib_i_links + 1) % LIB_N_LINKS];
 	int i, n_link;
 
@@ -420,11 +421,14 @@ static void lib_position_set(LibedaxPosition *dst, const Position *p, const Book
 	}
 	dst->link = link;
 
-	dst->n_wins = p->n_wins;
-	dst->n_draws = p->n_draws;
-	dst->n_losses = p->n_losses;
-	dst->n_lines = p->n_lines;
-	dst->score = p->score;
+	position_get_counts(p, book, &count);
+	dst->n_wins = (unsigned int) count.n_wins;
+	dst->n_draws = (unsigned int) count.n_draws;
+	dst->n_losses = (unsigned int) count.n_losses;
+	dst->n_lines = (unsigned int) count.n_lines;
+	dst->score.value = p->score.value;
+	dst->score.lower = p->score.lower;
+	dst->score.upper = p->score.upper;
 	dst->n_link = n_link;
 	dst->level = p->level;
 }

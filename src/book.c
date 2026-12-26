@@ -130,6 +130,7 @@ static inline bool link_is_bad(const Link *link)
 }
 
 #include "book_run.h"
+#include "key_set.h"
 
 /** Number of links stored inside the Position itself (93% of the positions of a book of 520 million). */
 #define POSITION_INLINE_LINKS 2
@@ -807,6 +808,54 @@ static long long book_sum(const Book *book, long long (*f)(Position*, const void
 	return (long long) s.sum;
 }
 
+/** What the threads that gather numbers about the positions of a book share. */
+typedef struct BookGather {
+	const Book *book;
+	void (*look)(void*, const Book*, const int, const int, const void*);
+	const void *data;
+	char *part;
+	size_t size;
+	int n;
+} BookGather;
+
+static void book_gather_part(void *v, const int i)
+{
+	const BookGather *g = (const BookGather*) v;
+	g->look(g->part + i * g->size, g->book, (int) ((long long) g->book->n * i / g->n), (int) ((long long) g->book->n * (i + 1) / g->n), g->data);
+}
+
+/**
+ * @brief Gather numbers about all the positions of a book.
+ *
+ * @param book Book.
+ * @param total Numbers (a structure given with its start values): each range of buckets starts from a copy of it.
+ * @param size Its size.
+ * @param look look(t, book, first, last, data) adds the buckets from first to last (excluded) to t.
+ * @param add add(total, t) adds the numbers of a range to those of the ranges before it (in the order of the buckets).
+ * @param data Given to look.
+ */
+static void book_gather(const Book *book, void *total, const size_t size, void (*look)(void*, const Book*, const int, const int, const void*),
+	void (*add)(void*, const void*), const void *data)
+{
+	BookGather g;
+	int i;
+
+	g.book = book;
+	g.look = look;
+	g.data = data;
+	g.size = size;
+	g.n = MIN(book->n, book_walk_threads() * 4);
+	g.part = (char*) malloc(g.n * size);
+	if (g.part == NULL) { // (one range)
+		look(total, book, 0, book->n, data);
+		return;
+	}
+	for (i = 0; i < g.n; ++i) memcpy(g.part + i * size, total, size);
+	book_run_each(g.n, book_gather_part, &g);
+	for (i = 0; i < g.n; ++i) add(total, g.part + i * size);
+	free(g.part);
+}
+
 static Position* book_probe(const Book*, const Board*);
 static int book_add(Book*, const Position*);
 static void book_mark_todo(Book*, Position*);
@@ -1254,6 +1303,9 @@ static bool position_read(Position *position, BookStream *s, Book *book)
 	return position_decode(position, h, book) != NULL;
 }
 
+/** Lines of a text book (position_import) */
+enum { IMPORT_WRONG = 0, IMPORT_POSITION = 1, IMPORT_NOTHING = 2 };
+
 /**
  * @brief Read a position from a line of a text book: "<board>,<level>[,<leaf move>,<leaf score>]".
  *
@@ -1261,28 +1313,26 @@ static bool position_read(Position *position, BookStream *s, Book *book)
  * written by book_export() since v4.5.5-nikque.13), whose value is given back.
  *
  * @param position Position to read in.
- * @param f Input stream.
+ * @param line Line.
  * @param verbose Explain what is wrong with a line that holds no position.
- * @param depth Depth told by the file (unchanged if the lines read do not tell it).
- * @return 1 if a position was read, 0 if the line holds no position, -1 at the end of the file.
+ * @param depth Depth told by the line (unchanged if it does not tell it).
+ * @return IMPORT_POSITION if a position was read, IMPORT_WRONG if the line holds no position, IMPORT_NOTHING if it is not to hold one.
  */
-static int position_import(Position *position, FILE *f, const bool verbose, int *depth)
+static int position_import(Position *position, const char *line, const bool verbose, int *depth)
 {
-	char *line, *s, *old;
+	const char *s, *old;
 	const char *wrong = NULL;
 	int value;
 	Move move;
 
-	for (;;) {
-		if ((line = string_read_line(f)) == NULL) return -1;
-		s = parse_skip_spaces(line);
-		if (strncmp(s, "% depth ", 8) == 0) {
-			value = 0; parse_int(s + 8, &value);
-			if (1 <= value && value <= 60) *depth = value;
-			else if (verbose) warn("wrong depth: %s\n", line);
-		} else if (*s != '\0') break;
-		free(line);
+	s = parse_skip_spaces(line);
+	if (*s == '%' && strncmp(s, "% depth ", 8) == 0) {
+		value = 0; parse_int(s + 8, &value);
+		if (1 <= value && value <= 60) *depth = value;
+		else if (verbose) warn("wrong depth: %s\n", line);
+		return IMPORT_NOTHING;
 	}
+	if (*s == '\0') return IMPORT_NOTHING;
 
 	position_init(position);
 	s = parse_board(line, &position->board, &value);
@@ -1315,8 +1365,7 @@ static int position_import(Position *position, FILE *f, const bool verbose, int 
 	}
 	if (wrong != NULL && verbose) warn("%s: %s\n=> wrong position\n", wrong, line);
 
-	free(line);
-	return wrong == NULL;
+	return wrong == NULL ? IMPORT_POSITION : IMPORT_WRONG;
 }
 
 /**
@@ -1358,20 +1407,37 @@ static bool position_write(const Position *position, const Book *book, BookStrea
 	return book_stream_write(s, h, position_encode(position, book, h));
 }
 
+/** Characters of a position in a text book, at most */
+#define POSITION_TEXT_MAX 96
+
+/** @brief Write a number between -999 and 999. @return where the next character goes. */
+static char* put_number(char *to, int n)
+{
+	if (n < 0) { *to++ = '-'; n = -n; }
+	if (n >= 100) *to++ = (char) ('0' + n / 100);
+	if (n >= 10) *to++ = (char) ('0' + n / 10 % 10);
+	*to++ = (char) ('0' + n % 10);
+	return to;
+}
+
 /**
  * @brief write a position.
  *
  * @param p position to write out.
- * @param f output stream.
- * @return true on success.
+ * @param to where to write it.
+ * @return where the next one goes.
  */
-static bool position_export(const Position *p, FILE* f)
+static char* position_export(const Position *p, char *to)
 {
-	char b[80], m[4];
-
-	board_to_string(&p->board, BLACK, b);
-	move_to_string(p->leaf.move, BLACK, m);
-	return (fprintf(f, "%s,%d,%s,%d\n", b, p->level, m, p->leaf.score) > 0);
+	board_to_string(&p->board, BLACK, to); to += 66;
+	*to++ = ','; to = put_number(to, p->level);
+	*to++ = ','; move_to_string(p->leaf.move, BLACK, to); to += 2;
+	*to++ = ','; to = put_number(to, p->leaf.score);
+#ifdef _WIN32
+	*to++ = '\r'; // (the file is written as a binary one)
+#endif
+	*to++ = '\n';
+	return to;
 }
 
 /**
@@ -2951,47 +3017,59 @@ static void position_enhance(Position *position, Book *book)
 	}
 }
 
+/** @brief Feed the hash tables from a position of the book: its value, and its best move (or NOMOVE). */
+static void position_feed_hash(const Position *position, const Board *board, const int move, const bool is_pv, Search *search)
+{
+	const int n_empties = board_count_empties(&position->board);
+	const unsigned long long hash_code = board_get_hash_code(board);
+	HashStoreData hash_data;
+
+	hash_data.data.draft.c.depth = LEVEL[position->level][n_empties].depth;
+	// The value of a book position is the best of what its moves and its leaf say, which may come from lower levels: it
+	// is never stored as exact (100 %), even when its bounds meet (they are widened by error margins, which guarantee nothing)
+	hash_data.data.draft.c.selectivity = MIN(LEVEL[position->level][n_empties].selectivity, NO_SELECTIVITY - 1);
+	hash_data.data.rec.bounds.lower = hash_data.data.rec.bounds.upper = position->score.value;
+	hash_data.data.rec.move[0] = move;
+	hash_feed(&search->hash_table, board, hash_code, &hash_data);
+	if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
+}
+
 /**
  * @brief Feed hash from a position.
  *
  * Go through the book sub-tree following the current position & feed the hash table from this position.
  *
  * @param board Position to expand.
+ * @param probe Its place in the book.
  * @param book Opening book.
  * @param search Hashtables container.
  * @param is_pv Flag to tell if the position is from the principal variation.
  */
-static void board_feed_hash(Board *board, const Book *book, Search *search, const bool is_pv)
+static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv)
 {
-	Position *position;
-	const unsigned long long hash_code = board_get_hash_code(board);
-	MoveList movelist;
-	Move *m;
-	HashStoreData hash_data;
+	const Position *position = board_probe_end(probe);
 
-	position = book_probe(book, board);
 	if (position) {
-		const int n_empties = board_count_empties(&position->board);
-		const int score = position->score.value;
-		int move = NOMOVE;
-
-		hash_data.data.draft.c.depth = LEVEL[position->level][n_empties].depth;
-		// The value of a book position is the best of what its moves and its leaf say, which may come from lower levels: it
-		// is never stored as exact (100 %), even when its bounds meet (they are widened by error margins, which guarantee nothing)
-		hash_data.data.draft.c.selectivity = MIN(LEVEL[position->level][n_empties].selectivity, NO_SELECTIVITY - 1);
+		MoveList movelist;
+		Move *m;
+		int move = NOMOVE, i = 0;
+		Board next[MAX_MOVE];
+		BoardProbe child[MAX_MOVE];	// (the memory of the positions after all the moves is asked for at the same time)
 
 		position_get_moves(position, board, &movelist);
 		foreach_move(m, movelist) {
 			if (move == NOMOVE) move = m->x;
-			board_update(board, m);
-				board_feed_hash(board, book, search, is_pv && m->score == score);
-			board_restore(board, m);
+			next[i] = *board;
+			board_update(next + i, m);
+			board_probe_start(child + i, book, next + i);
+			++i;
 		}
-
-		hash_data.data.rec.bounds.lower = hash_data.data.rec.bounds.upper = score;
-		hash_data.data.rec.move[0] = move;
-		hash_feed(&search->hash_table, board, hash_code, &hash_data);
-		if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
+		while (i > 0) board_probe_fetch(child + --i);
+		foreach_move(m, movelist) {
+			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value);
+			++i;
+		}
+		position_feed_hash(position, board, move, is_pv, search);
 	}
 }
 
@@ -4455,6 +4533,246 @@ void book_load_at_startup(Book *book)
 	if (options.book_depth > 0) book->options.n_empties = 61 - options.book_depth;
 }
 
+/** A line of a text book that holds no position, and the number of positions before it */
+typedef struct ImportTold {
+	const char *line;
+	int n;
+} ImportTold;
+
+/** Positions read from a part of a text book */
+typedef struct ImportPart {
+	char *first, *last;        /**< whole lines */
+	Position *item;
+	int order_size;
+	unsigned int *order;       /**< the positions, by range of buckets (in the order of the file in each range) */
+	int start[257];            /**< first place in order of each range */
+	int n, size;
+	ImportTold *told;
+	int n_told, told_size;
+	bool ok;                   /**< false: no memory */
+} ImportPart;
+
+/** What the threads that read a text book share. */
+typedef struct BookImport {
+	Book *book;
+	ImportPart *part;
+	int n_parts;
+	int n_ranges, shift;       /**< ranges of buckets: each thread adds the positions of its own ones */
+	SharedTotal added;
+	RaisedFlag failed;
+} BookImport;
+
+/** @brief Read the lines of a part (the end of each line becomes a 0). */
+static void import_part_read(void *v, const int i)
+{
+	ImportPart *part = ((BookImport*) v)->part + i;
+	char *line, *next, *end;
+	int depth;
+
+	part->ok = true;
+	for (line = part->first; line < part->last; line = next) {
+		end = (char*) memchr(line, '\n', part->last - line);
+		*end = '\0'; // (a line that holds a 0 ends there, as for the functions that read strings)
+		next = end + 1;
+		if (part->n == part->size) {
+			const int size = part->size ? part->size + part->size / 2 : 1024;
+			Position *item = (Position*) realloc(part->item, size * sizeof *item);
+			if (item == NULL) { part->ok = false; return; }
+			part->item = item;
+			part->size = size;
+		}
+		if (position_import(part->item + part->n, line, false, &depth) == IMPORT_POSITION) {
+			position_unique(part->item + part->n); // (a board written in another orientation: in the bucket of its unique board, where it is looked for)
+			++part->n;
+			continue;
+		}
+		if (*line == '\0') continue;
+		if (part->n_told == part->told_size) {
+			const int size = 2 * part->told_size + 16;
+			ImportTold *told = (ImportTold*) realloc(part->told, size * sizeof *told);
+			if (told == NULL) { part->ok = false; return; }
+			part->told = told;
+			part->told_size = size;
+		}
+		part->told[part->n_told].line = line;
+		part->told[part->n_told++].n = part->n;
+	}
+}
+
+/** @return the number of buckets of a book of n buckets after positions were added one by one, up to count: more buckets as the book grows (each search scans a bucket). */
+static int import_buckets(int n, const unsigned long long count)
+{
+	while (count >= 16ULL * n + 1) {
+		const int more = book_bucket_count(2 * (16LL * n + 1));
+		if (more <= n) break;
+		n = more;
+	}
+	return n;
+}
+
+/** @return the range of buckets of a board. */
+static inline int import_range(const BookImport *b, const Board *board)
+{
+	return (int) ((board_get_hash_code(board) & (unsigned long long) (b->book->n - 1)) * (unsigned long long) b->n_ranges >> b->shift);
+}
+
+/** @brief Sort the positions of a part by range of buckets. */
+static void import_part_order(void *v, const int i)
+{
+	BookImport *b = (BookImport*) v;
+	ImportPart *p = b->part + i;
+	int next[257], k, r;
+
+	if (p->order_size < p->n) {
+		free(p->order);
+		p->order_size = p->size;
+		p->order = (unsigned int*) malloc(p->order_size * sizeof *p->order);
+		if (p->order == NULL) { p->order_size = 0; flag_set(&b->failed); return; }
+	}
+	memset(p->start, 0, sizeof p->start);
+	for (k = 0; k < p->n; ++k) ++p->start[import_range(b, &p->item[k].board) + 1];
+	for (r = 0; r < 256; ++r) p->start[r + 1] += p->start[r];
+	memcpy(next, p->start, sizeof next);
+	for (k = 0; k < p->n; ++k) p->order[next[import_range(b, &p->item[k].board)]++] = (unsigned int) k;
+}
+
+/** @brief Add the positions of a range of buckets, in the order of the file. */
+static void import_range_add(void *v, const int r)
+{
+	BookImport *b = (BookImport*) v;
+	Book *book = b->book;
+	long long count = 0;
+	int i, k;
+
+	for (i = 0; i < b->n_parts; ++i) {
+		const ImportPart *p = b->part + i;
+		for (k = p->start[r]; k < p->start[r + 1]; ++k) {
+			const Position *position = p->item + p->order[k];
+			int more;
+			if (k + 12 < p->start[r + 1]) PREFETCH(book_array(book, &p->item[p->order[k + 12]].board));
+			if (k + 6 < p->start[r + 1]) {
+				const PositionArray *a = book_array(book, &p->item[p->order[k + 6]].board);
+				if (a->n) PREFETCH(a->positions + a->n);
+			}
+			more = position_array_add(book_array(book, &position->board), position, book);
+			if (more < 0) { flag_set(&b->failed); return; }
+			count += more;
+		}
+	}
+	total_add(&b->added, count);
+}
+
+/** @brief Add the positions of the parts of a block to a book: each thread adds those of its own buckets, in the order of the file. */
+static void import_add(BookImport *b)
+{
+	Book *book = b->book;
+
+	b->n_ranges = MIN(4 * book_walk_threads(), 256);
+	b->shift = bit_width((unsigned int) book->n - 1);
+	b->added = 0;
+	b->failed.set = 0;
+	book_run_each(b->n_parts, import_part_order, b);
+	if (!flag_is_set(&b->failed)) book_run_each(b->n_ranges, import_range_add, b);
+	if (flag_is_set(&b->failed)) book->failed = true;
+	else if (book->n_nodes + b->added > UINT_MAX) {
+		error("the book cannot hold more than %u positions\n", UINT_MAX);
+		book->failed = true;
+	} else {
+		book->n_nodes += (unsigned int) b->added;
+		book->stats.n_nodes += (long long) b->added;
+	}
+}
+
+/**
+ * @brief Read the positions of a text book, and add them to an empty book.
+ *
+ * The threads read the lines of each block of the file, then add the positions. The book is the one that a position added after
+ * the other makes: the same buckets (more of them as the book grows), in the same order. The size of the file tells how many
+ * buckets there will be: the book does not move each time that it grows.
+ *
+ * @param book Book (initialized, empty).
+ * @param f Text file, at its start.
+ * @param file Its name.
+ * @param n_wrong Number of the lines that hold no position (out).
+ * @param depth Depth told by the file (unchanged if it does not tell it).
+ * @param guess Guess the number of buckets.
+ * @return false if the guess was wrong (positions that are there twice): the book is not the one of the file, that is to be read
+ *         again without a guess.
+ */
+static bool book_import_text(Book *book, FILE *f, const char *file, long long *n_wrong, int *depth, const bool guess)
+{
+	const int n_parts = MAX(1, MIN(4 * book_walk_threads(), 128)), least = book->n;
+	const long long length = book_file_remaining(f);
+	size_t size = (size_t) n_parts << 18, n = 0, got, end, cut;
+	char *data = (char*) malloc(size + 1), *more;
+	BookImport b;
+	unsigned long long n_read = 0, before, i_read;
+	bool last = false, ok;
+	int i, k;
+
+	b.book = book;
+	b.n_parts = n_parts;
+	b.part = (ImportPart*) calloc(n_parts, sizeof *b.part);
+	ok = data != NULL && b.part != NULL;
+	while (ok && !last && !book->failed) {
+		got = text_read(data + n, size - n, f);
+		last = got < size - n;
+		n += got;
+		end = n; // the lines that are whole
+		if (last) data[end++] = '\n';
+		else while (end > 0 && data[end - 1] != '\n') --end;
+		if (last && (n == 0 || data[n - 1] == '\n')) --end; // (no line after the last end of line)
+		cut = 0;
+		for (i = 0; i < n_parts; ++i) {
+			b.part[i].n = b.part[i].n_told = 0;
+			b.part[i].first = data + cut;
+			cut = MAX(cut, end / n_parts * (i + 1));
+			if (i + 1 == n_parts) cut = end;
+			while (cut < end && cut > 0 && data[cut - 1] != '\n') ++cut;
+			b.part[i].last = data + cut;
+		}
+		book_run_each(n_parts, import_part_read, &b);
+		before = n_read;
+		for (i = 0; i < n_parts; ++i) {
+			const ImportPart *p = b.part + i;
+			ok = ok && p->ok;
+			for (k = 0; k < p->n_told; ++k) { // the lines that hold no position, one by one
+				Position position;
+				if (position_import(&position, p->told[k].line, *n_wrong < 10, depth) == IMPORT_WRONG) ++*n_wrong;
+			}
+			n_read += p->n;
+		}
+		if (!ok) break;
+		if (before == 0 && guess && n_read > 0 && length > 0 && !last) { // (each end of line has one character more in a file of Windows)
+			const int n_buckets = import_buckets(least, (unsigned long long) (0.95 * length / (end + n_read) * n_read));
+			PositionArray *array = n_buckets > book->n ? position_arrays_new(n_buckets) : NULL;
+			if (array) book_set_buckets(book, array, n_buckets);
+		}
+		import_add(&b);
+		while (!book->failed && import_buckets(book->n, book->n_nodes) > book->n) {
+			const int now = book->n;
+			book_grow_buckets(book, 2 * (16LL * now + 1));
+			if (book->n == now) break; // (no memory: the buckets are kept)
+		}
+		for (i_read = (before / BOOK_INFO_RESOLUTION + 1) * BOOK_INFO_RESOLUTION; i_read <= n_read; i_read += BOOK_INFO_RESOLUTION) bprint("importing book from %s... %llu positions\r", file, i_read);
+		n = end < n ? n - end : 0;
+		memmove(data, data + end, n);
+		if (n == size) { // (a line longer than the block)
+			more = (char*) realloc(data, 2 * size + 1);
+			if (more) { data = more; size *= 2; }
+			else ok = false;
+		}
+	}
+	free(data);
+	if (b.part) for (i = 0; i < n_parts; ++i) { free(b.part[i].item); free(b.part[i].order); free(b.part[i].told); }
+	free(b.part);
+	if (!ok) {
+		error("cannot add a position to the book\n");
+		book->failed = true;
+	}
+	return book->failed || book->n <= import_buckets(least, book->n_nodes);
+}
+
 /**
  * @brief Import an opening book.
  *
@@ -4468,24 +4786,22 @@ void book_load_at_startup(Book *book)
  */
 bool book_import(Book *book, const char *file)
 {
-	FILE *f = fopen(file, "r");
+	FILE *f = fopen(file, "rb"); // (see text_read)
 	if (f) {
 		PositionArray *a;
-		Position *p, position;
-		int n_empties, r, depth = 0;
+		Position *p;
+		int n_empties, depth = 0;
 		long long n_wrong = 0;
 		Search *const search = book->search;
 
 		book_init(book);
 		// a line that holds no position is skipped (the first ones are explained), not the rest of the file
-		while ((r = position_import(&position, f, n_wrong < 10, &depth)) >= 0) {
-			if (r == 0) { ++n_wrong; continue; }
-			position_unique(&position); // (a board written in another orientation: in the bucket of its unique board, where it is looked for)
-			if (book_add(book, &position) < 0) break; // (memory exhausted: book->failed)
-			// more buckets as the book grows (each search scans a bucket): as many as book_load() makes
-			// (once at each step: if the memory is exhausted, the buckets are kept)
-			if ((long long) book->n_nodes == (long long) book->n * 16 + 1) book_grow_buckets(book, 2LL * book->n_nodes);
-			if (book->n_nodes % BOOK_INFO_RESOLUTION == 0) bprint("importing book from %s... %u positions\r", file, book->n_nodes);
+		if (!book_import_text(book, f, file, &n_wrong, &depth, true)) {
+			long long again = LLONG_MAX / 2; // (the warnings are written once)
+			book_free(book);
+			book_init(book);
+			rewind(f);
+			book_import_text(book, f, file, &again, &depth, false);
 		}
 		bprint("importing book from %s... %u positions", file, book->n_nodes);
 		if (n_wrong) warn("%lld lines of %s hold no position: skipped\n", n_wrong, file);
@@ -4534,9 +4850,10 @@ bool book_import(Book *book, const char *file)
  *
  * @param file File to write.
  * @param tmp Name of the file written (out; given to book_text_commit).
+ * @param mode Mode of fopen: "w", or "wb" (the caller writes the ends of line of the system, see text_set_ends).
  * @return the file written, NULL if it cannot be opened.
  */
-FILE* book_text_create(const char *file, char **tmp)
+FILE* book_text_create(const char *file, char **tmp, const char *mode)
 {
 	FILE *f;
 
@@ -4547,7 +4864,7 @@ FILE* book_text_create(const char *file, char **tmp)
 #else
 	sprintf(*tmp, "%s.saving.%lu", file, (unsigned long) getpid());
 #endif
-	f = fopen(*tmp, "w");
+	f = fopen(*tmp, mode);
 	if (f == NULL) {
 		free(*tmp);
 		*tmp = NULL;
@@ -4574,6 +4891,39 @@ bool book_text_commit(FILE *f, char *tmp, const char *file, bool ok)
 	return ok;
 }
 
+enum { EXPORT_PIECES = 128 };
+
+/** What the threads that write a book as a text share. */
+typedef struct BookExport {
+	const Book *book;
+	struct { char *text; size_t n, room; } piece[EXPORT_PIECES];
+	long long first, n_pieces; /**< first piece written now, number of pieces (ranges of buckets) */
+	RaisedFlag failed;
+} BookExport;
+
+static void export_piece(void *v, const int i)
+{
+	BookExport *e = (BookExport*) v;
+	const PositionArray *a = e->book->array + (long long) e->book->n * (e->first + i) / e->n_pieces;
+	const PositionArray *end = e->book->array + (long long) e->book->n * (e->first + i + 1) / e->n_pieces;
+	const Position *p;
+	size_t n = 0;
+
+	e->piece[i].n = 0;
+	for (; a < end; ++a) {
+		const size_t want = n + (size_t) a->n * POSITION_TEXT_MAX;
+		if (want > e->piece[i].room) {
+			const size_t room = MAX(want, 2 * e->piece[i].room);
+			char *text = (char*) realloc(e->piece[i].text, room);
+			if (text == NULL) { flag_set(&e->failed); return; }
+			e->piece[i].text = text;
+			e->piece[i].room = room;
+		}
+		for (p = a->positions; p < a->positions + a->n; ++p) n = position_export(p, e->piece[i].text + n) - e->piece[i].text;
+	}
+	e->piece[i].n = n;
+}
+
 /**
  * @brief Export an opening book.
  *
@@ -4585,31 +4935,46 @@ bool book_text_commit(FILE *f, char *tmp, const char *file, bool ok)
 void book_export(Book *book, const char *file)
 {
 	FILE *f;
-	PositionArray *a;
-	Position *p;
+	BookExport e;
 	char *tmp;
 	bool ok = false;
+	int i, n;
 
-	f = book_text_create(file, &tmp);
+	memset(&e, 0, sizeof e);
+	e.book = book;
+	e.n_pieces = MIN((long long) book->n, (long long) book->n_nodes / 8192 + 1);
+	f = book_text_create(file, &tmp, "wb");
 	if (f == NULL) {
 		error("cannot open file %s", file);
 		return;
 	}
 
 	info("[Exporting book to %s...", file);
-	foreach_position(p, a, book) {
-		if (!position_export(p, f))
+	for (e.first = 0; e.first < e.n_pieces; e.first += EXPORT_PIECES) { // the threads write ranges of buckets to the memory, that go to the file in their order
+		n = (int) MIN((long long) EXPORT_PIECES, e.n_pieces - e.first);
+		book_run_each(n, export_piece, &e);
+		for (i = 0; !flag_is_set(&e.failed) && i < n; ++i) if (fwrite(e.piece[i].text, 1, e.piece[i].n, f) != e.piece[i].n) flag_set(&e.failed);
+		if (flag_is_set(&e.failed)) {
+			error("cannot export book to %s", file);
 			goto book_export_end;
+		}
 	}
 	// the depth of the book, that the positions do not tell (read by book_import(); at the end of the file: a
 	// program that stops reading at the first line that is not a position has read them all)
-	if (fprintf(f, "%% depth %d\n", 61 - book->options.n_empties) < 0)
+#ifdef _WIN32
+	if (fprintf(f, "%% depth %d\r\n", 61 - book->options.n_empties) < 0) {
+#else
+	if (fprintf(f, "%% depth %d\n", 61 - book->options.n_empties) < 0) {
+#endif
+		error("cannot export book to %s", file);
 		goto book_export_end;
-
+	}
 	ok = true;
+
 book_export_end:
+	for (i = 0; i < EXPORT_PIECES; ++i) free(e.piece[i].text);
 	if (book_text_commit(f, tmp, file, ok)) info("done]\n");
-	else error("cannot export book to %s", file); // (written, but not closed or not renamed)
+	else if (ok) error("cannot export book to %s", file); // (written, but not closed or not renamed)
 }
 
 /**
@@ -8583,6 +8948,50 @@ long long book_count_links(const Book *book)
 	return book_sum(book, position_count_links, NULL);
 }
 
+enum { INFO_SHOWN = 10 }; // (they were all printed: millions of lines for a book merged from a book of another level)
+
+/** Numbers of book info */
+typedef struct BookInfo {
+	unsigned long long n_links, n_leaves, n_level[61];
+	unsigned long long n_other;       /**< positions of another level than the book */
+	const Position *other[INFO_SHOWN];/**< the first of them */
+	int min_array, max_array;
+} BookInfo;
+
+static void info_look(void *v, const Book *book, const int first, const int last, const void *data)
+{
+	BookInfo *t = (BookInfo*) v;
+	const PositionArray *a;
+	const Position *p;
+
+	(void) data;
+	for (a = book->array + first; a < book->array + last; ++a) {
+		t->max_array = MAX(t->max_array, a->n);
+		t->min_array = MIN(t->min_array, a->n);
+		for (p = a->positions; p < a->positions + a->n; ++p) {
+			t->n_links += p->n_link;
+			if (p->leaf.move != NOMOVE) ++t->n_leaves;
+			if (p->level <= 60) ++t->n_level[p->level]; // else: damaged position (book fix recomputes it)
+			if (p->level != book->options.level && t->n_other++ < INFO_SHOWN) t->other[t->n_other - 1] = p;
+		}
+	}
+}
+
+static void info_add(void *v, const void *part)
+{
+	BookInfo *t = (BookInfo*) v;
+	const BookInfo *p = (const BookInfo*) part;
+	unsigned long long i;
+
+	t->n_links += p->n_links;
+	t->n_leaves += p->n_leaves;
+	for (i = 0; i < 61; ++i) t->n_level[i] += p->n_level[i];
+	for (i = 0; i < p->n_other && i < INFO_SHOWN && t->n_other + i < INFO_SHOWN; ++i) t->other[t->n_other + i] = p->other[i];
+	t->n_other += p->n_other;
+	t->min_array = MIN(t->min_array, p->min_array);
+	t->max_array = MAX(t->max_array, p->max_array);
+}
+
 /**
  * @brief display some book's information.
  *
@@ -8590,43 +8999,27 @@ long long book_count_links(const Book *book)
  */
 void book_info(Book *book)
 {
-	PositionArray *a;
-	Position *p;
-	unsigned long long n_links = 0;
-	unsigned long long n_leaves = 0;
-	unsigned long long n_level[61] = {0};
-	unsigned long long n_other = 0; // positions of another level than the book
-	const unsigned long long max_shown = 10; // (they were all printed: millions of lines for a book merged from a book of another level)
-	int min_array = INT_MAX, max_array = 0;
+	BookInfo t;
 	int i;
 
-	foreach_position(p, a, book) {
-		n_links += p->n_link;
-		if (p->leaf.move != NOMOVE) ++n_leaves;
-		if (p->level <= 60) ++n_level[p->level]; // else: damaged position (book fix recomputes it)
-		if (p->level != book->options.level) {
-			if (++n_other <= max_shown) position_print(p, &p->board, stdout);
-		}
-	}
-	if (n_other > max_shown) printf("(%llu positions have another level than the book: only the first %llu are shown)\n", n_other, max_shown);
-
-	for (a = book->array; a < book->array + book->n; ++a) {
-		if (a->n > max_array) max_array = a->n;
-		if (a->n < min_array) min_array = a->n;
-	}
+	memset(&t, 0, sizeof t);
+	t.min_array = INT_MAX;
+	book_gather(book, &t, sizeof t, info_look, info_add, NULL);
+	for (i = 0; i < INFO_SHOWN && (unsigned long long) i < t.n_other; ++i) position_print(t.other[i], &t.other[i]->board, stdout);
+	if (t.n_other > INFO_SHOWN) printf("(%llu positions have another level than the book: only the first %llu are shown)\n", t.n_other, (unsigned long long) INFO_SHOWN);
 
 	bprint("Edax Book %d.%d; ", VERSION, RELEASE);
 	bprint("%d-%d-%d ", book->date.year, book->date.month, book->date.day);
 	bprint("%d:%02d:%02d;\n", book->date.hour, book->date.minute, book->date.second);
-	bprint("Positions: %u (moves = %lld links + %lld leaves);\n", book->n_nodes, n_links, n_leaves);
+	bprint("Positions: %u (moves = %lld links + %lld leaves);\n", book->n_nodes, t.n_links, t.n_leaves);
 	for (i = 0; i < 61; ++i) {
-		if (n_level[i]) {
-			bprint("Level %d : %lld nodes\n", i, n_level[i]);
+		if (t.n_level[i]) {
+			bprint("Level %d : %lld nodes\n", i, t.n_level[i]);
 		}
 	}
 	bprint("Depth: %d\n", 61 - book->options.n_empties);
-	bprint("Memory occupation: %llu\n", (unsigned long long) book->n_nodes * sizeof (Position) + (unsigned long long) book->n * sizeof (PositionArray) + n_links * sizeof (Link) + book_counts_memory(book));
-	bprint("Hash balance: %d < %d < %d\n", min_array, (int) (book->n_nodes / book->n), max_array);
+	bprint("Memory occupation: %llu\n", (unsigned long long) book->n_nodes * sizeof (Position) + (unsigned long long) book->n * sizeof (PositionArray) + t.n_links * sizeof (Link) + book_counts_memory(book));
+	bprint("Hash balance: %d < %d < %d\n", t.min_array, (int) (book->n_nodes / book->n), t.max_array);
 }
 
 /**
@@ -9674,80 +10067,221 @@ void book_add_base(Book *book, const Base *base)
 	book_save_progress(book, file);
 }
 
-typedef struct BookCheckGame {
-	unsigned long long missing;
-	unsigned long long good;
-	unsigned long long bad;
-} BookCheckGame;
+/** A move of a board that is its own symmetry: which of its moves are the ones of the book depends on the first game that holds it */
+typedef struct PlayedEven {
+	unsigned long long order;	/**< the games one after the other, from the last move to the first one */
+	Board board;
+	int x;
+} PlayedEven;
+
+typedef struct PlayedEvens {
+	PlayedEven *item;
+	int n, size;
+} PlayedEvens;
+
+/** What the threads that check games share. */
+typedef struct BookCheck {
+	const Book *book;
+	const Base *base;
+	KeySet *set;               /**< the moves of the games: position, and move, whatever the symmetry */
+	PlayedEvens even[MAX_THREADS];
+	volatile int next;
+	SharedTotal n_illegal;
+	SharedTotal missing, good, bad;
+	RaisedFlag failed;
+} BookCheck;
+
+enum { CHECK_PIECE = 256, CHECK_AHEAD = 32 };
+
+static inline bool board_is_same(const Board *a, const Board *b) { return a->player == b->player && a->opponent == b->opponent; }
+
+/** @return true if a board is the same after one of the symmetries (each group of them holds one of these five). */
+static bool board_is_even(const Board *b)
+{
+	static const int symmetry[5] = {1, 2, 3, 4, 7};
+	Board s;
+	int i;
+
+	for (i = 0; i < 5; ++i) {
+		board_symmetry(b, symmetry[i], &s);
+		if (board_is_same(b, &s)) return true;
+	}
+	return false;
+}
+
+/** @brief Put a move in the set, or in the list of the moves of the boards that are their own symmetry. */
+static void check_put(BookCheck *c, KeySetBuffer *set, PlayedEvens *even, const Board *board, const int x, const unsigned long long order)
+{
+	Board unique;
+	unsigned long long key[3];
+
+	if (board_is_even(board)) {
+		if (even->n == even->size) {
+			const int size = 2 * even->size + 1024;
+			PlayedEven *item = (PlayedEven*) realloc(even->item, size * sizeof *item);
+			if (item == NULL) { flag_set(&c->failed); return; }
+			even->item = item;
+			even->size = size;
+		}
+		even->item[even->n].order = order;
+		even->item[even->n].board = *board;
+		even->item[even->n++].x = x;
+		return;
+	}
+	key[2] = (unsigned long long) symmetry(x, board_unique(board, &unique));
+	key[0] = unique.player;
+	key[1] = unique.opponent;
+	key_set_buffer_add(set, key);
+}
 
 /**
- * @brief Check positions from a game.
+ * @brief Put the moves of a game in the set.
  *
- * @param book opening book.
- * @param hash Board + Move hash table.
- * @param game game to check.
- * @param stat Count statistics.
+ * @param c What the threads share.
+ * @param set Keys that this thread puts in the set.
+ * @param even The moves of the boards that are their own symmetry.
+ * @param number Number of the game to check.
+ * @return false if a move cannot be played (the moves before it are put in the set).
  */
-void book_check_game(Book *book, MoveHash *hash, const Game *game, BookCheckGame *stat)
+static bool book_check_game(BookCheck *c, KeySetBuffer *set, PlayedEvens *even, const int number)
 {
+	const Game *game = c->base->game + number;
 	Board board;
-	Move stack[128], *iter; // (60 moves and at most one pass before each of them)
-	MoveList movelist;
-	int i, n_moves;
-	int bestscore;
+	Move move;
+	int i, n = 0;
 
 	board_init(&board);
-	if (!board_equal(&board, &game->initial_board)) return; // skip non standard game
-	for (i = n_moves = 0; i < 60 && i <= 60 - book->options.n_empties && game->move[i] != NOMOVE; ++i) {
+	if (!board_equal(&board, &game->initial_board)) return true; // skip non standard game
+	for (i = 0; i < 60 && i <= 60 - c->book->options.n_empties && game->move[i] != NOMOVE; ++i) {
 		if (!can_move(board.player, board.opponent)) {
-			stack[n_moves++] = MOVE_PASS;
+			check_put(c, set, even, &board, PASS, (unsigned long long) number << 8 | (255 - ++n));
 			board_pass(&board);
 		}
-		if (!board_is_occupied(&board, game->move[i]) && board_get_move_flip(&board, game->move[i], &stack[n_moves])) {
-			board_update(&board, stack + n_moves);
-			++n_moves;
-		} else {
-			warn("illegal move in game");
-			break; // stop, illegal moves
-		}
+		if (board_is_occupied(&board, game->move[i]) || !board_get_move_flip(&board, game->move[i], &move)) return false; // stop, illegal moves
+		check_put(c, set, even, &board, game->move[i], (unsigned long long) number << 8 | (255 - ++n));
+		board_update(&board, &move);
 	}
+	return true;
+}
 
-	while (--n_moves >= 0) {
-		board_restore(&board, stack + n_moves);
-		if (movehash_append(hash, &board, stack[n_moves].x)) {
-			if (book_get_moves(book, &board, &movelist) && movelist.n_moves > 0) { // (a position without any move: missing)
-				bestscore = movelist_first(&movelist)->score;
-				foreach_move(iter, movelist) {
-					if (iter->x == stack[n_moves].x) {
-						if (iter->score < bestscore) ++stat->bad;
-						else ++stat->good;
-						break;
-					}
-				}
-			} else ++stat->missing;
+static void check_games_run(void *v, const int t)
+{
+	BookCheck *c = (BookCheck*) v;
+	KeySetBuffer *b = (KeySetBuffer*) malloc(sizeof *b);
+	long long n_illegal = 0;
+	int first, i;
+
+	if (b == NULL) { flag_set(&c->failed); return; }
+	key_set_buffer_open(b, c->set);
+	while ((first = atomic_add_int(&c->next, CHECK_PIECE)) < c->base->n_games) {
+		for (i = first; i < MIN(first + CHECK_PIECE, c->base->n_games); ++i) if (!book_check_game(c, b, c->even + t, i)) ++n_illegal;
+	}
+	key_set_buffer_close(b);
+	free(b);
+	total_add(&c->n_illegal, n_illegal);
+}
+
+/** @brief Count a move of a position of the games: in the right number, or in none (a position of the book, without this move). */
+static void check_count(const Position *position, const Board *board, const int x, long long *missing, long long *good, long long *bad)
+{
+	MoveList movelist;
+	Move *iter;
+	int bestscore;
+
+	if (position) position_get_moves(position, board, &movelist);
+	if (position == NULL || movelist.n_moves == 0) { ++*missing; return; } // (a position without any move: missing)
+	bestscore = movelist_first(&movelist)->score;
+	foreach_move(iter, movelist) if (iter->x == x) {
+		if (iter->score < bestscore) ++*bad;
+		else ++*good;
+		return;
+	}
+}
+
+/** @brief Look for the positions of a part of the set in the book. */
+static void check_part_run(void *v, const int i)
+{
+	BookCheck *c = (BookCheck*) v;
+	const KeySetPart *part = c->set->part + i;
+	BoardProbe probe[CHECK_AHEAD];
+	int x[CHECK_AHEAD], n = 0, j;
+	long long missing = 0, good = 0, bad = 0;
+	unsigned int k;
+
+	for (k = 0; k <= part->size; ++k) {
+		if (k < part->size) {
+			const unsigned long long *key = part->key + 3 * (size_t) k;
+			Board board;
+			if (key_set_is_free(key, 3)) continue;
+			board.player = key[0];
+			board.opponent = key[1];
+			board_probe_start(probe + n, c->book, &board);
+			x[n++] = (int) key[2];
+		}
+		if (n == CHECK_AHEAD || k == part->size) {
+			for (j = 0; j < n; ++j) board_probe_fetch(probe + j);
+			for (j = 0; j < n; ++j) check_count(board_probe_end(probe + j), &probe[j].unique, x[j], &missing, &good, &bad);
+			n = 0;
 		}
 	}
+	total_add(&c->missing, missing);
+	total_add(&c->good, good);
+	total_add(&c->bad, bad);
+}
+
+static int played_even_cmp(const void *a, const void *b)
+{
+	const unsigned long long x = ((const PlayedEven*) a)->order, y = ((const PlayedEven*) b)->order;
+	return (x > y) - (x < y);
 }
 
 /**
  * @brief Check positions from a game database.
+ *
+ * Each move of each position is counted once, however many games hold it: the threads put them in a set, then look for them in
+ * the book.
  *
  * @param book opening book.
  * @param base games to add.
  */
 void book_check_base(Book *book, const Base *base)
 {
-	int i;
-	BookCheckGame stat = {0, 0, 0};
+	const int n_threads = base->n_games < CHECK_PIECE ? 1 : MIN(book_walk_threads(), MAX_THREADS);
+	BookCheck *c = (BookCheck*) calloc(1, sizeof *c);
+	PlayedEven *all = NULL;
 	MoveHash hash;
+	long long missing, good, bad, n = 0, k;
+	int t;
 
 	bprint("Checking %d games to book...\n", base->n_games);
-	movehash_init(&hash, options.hash_table_size);
-	for (i = 0; i < base->n_games; ++i) {
-		book_check_game(book, &hash, base->game + i, &stat);
+	if (c == NULL) { error("not enough memory to check the games\n"); return; }
+	c->book = book;
+	c->base = base;
+	c->set = key_set_new(3);
+	book_run_each(n_threads, check_games_run, c);
+	for (k = 0; k < (long long) c->n_illegal; ++k) warn("illegal move in game");
+	book_run_each(KEY_SET_PARTS, check_part_run, c);
+	key_set_delete(c->set);
+	missing = (long long) c->missing; good = (long long) c->good; bad = (long long) c->bad;
+
+	for (t = 0; t < n_threads; ++t) n += c->even[t].n;
+	all = (PlayedEven*) malloc((size_t) (n + 1) * sizeof *all);
+	if (all == NULL) flag_set(&c->failed);
+	else {
+		for (n = t = 0; t < n_threads; ++t) if (c->even[t].n) {
+			memcpy(all + n, c->even[t].item, c->even[t].n * sizeof *all);
+			n += c->even[t].n;
+		}
+		qsort(all, (size_t) n, sizeof *all, played_even_cmp);
+		movehash_init(&hash, 12);
+		for (k = 0; k < n; ++k) if (movehash_append(&hash, &all[k].board, all[k].x)) check_count(book_probe(book, &all[k].board), &all[k].board, all[k].x, &missing, &good, &bad);
+		movehash_delete(&hash);
 	}
-	movehash_delete(&hash);
-	bprint("Positions : %llu missing, %llu good, %llu bad (%.2f%% bad)\n", stat.missing, stat.good, stat.bad, stat.bad + stat.good ? (100.0 * stat.bad)/(stat.bad + stat.good) : 0.0); // (no move found in the book: 0%, not 0/0)
+	if (flag_is_set(&c->failed)) error("not enough memory to check all the games\n");
+	free(all);
+	for (t = 0; t < MAX_THREADS; ++t) free(c->even[t].item);
+	free(c);
+	bprint("Positions : %llu missing, %llu good, %llu bad (%.2f%% bad)\n", (unsigned long long) missing, (unsigned long long) good, (unsigned long long) bad, bad + good ? (100.0 * bad)/(bad + good) : 0.0); // (no move found in the book: 0%, not 0/0)
 }
 
 
@@ -9832,9 +10366,27 @@ typedef struct ExtractAll {
 	BaseWriter *writer;
 	Board init;
 	Line pv;
+	Game game;                 /**< the game of the line (its moves up to n_moves) */
+	int n_moves;
+	int n_illegal;             /**< the links of a damaged book: the moves of the line that cannot be played */
 	long long n_lines;
 	bool ok;
 } ExtractAll;
+
+/** @brief Add a move to the line. @return false if it is full. */
+static bool extract_all_push(ExtractAll *x, const int move)
+{
+	if (!line_push(&x->pv, move)) return false;
+	if (move != PASS && x->n_moves < 60) x->game.move[x->n_moves++] = (char) move;
+	return true;
+}
+
+/** @brief Take the last move back. */
+static void extract_all_pop(ExtractAll *x, const int n_moves)
+{
+	line_pop(&x->pv);
+	while (x->n_moves > n_moves) x->game.move[--x->n_moves] = NOMOVE;
+}
 
 /**
  * @brief Follow the moves of the book from a board, and write a game where a line ends.
@@ -9844,13 +10396,15 @@ typedef struct ExtractAll {
  *
  * @param x Walk.
  * @param board Board.
+ * @param probe Its place in the book.
  */
-static void extract_all(ExtractAll *x, const Board *board)
+static void extract_all(ExtractAll *x, const Board *board, const BoardProbe *probe)
 {
 	Position *position;
+	Game other, *game = &x->game;
 
 	if (!x->ok) return;
-	position = book_probe(x->book, board);
+	position = board_probe_end(probe);
 	if (position && !position_is_done(position, x->book)) {
 		MoveList movelist;
 		Move *move;
@@ -9859,28 +10413,39 @@ static void extract_all(ExtractAll *x, const Board *board)
 		position_get_moves(position, board, &movelist);
 		if (movelist.n_moves > 0) {
 			bool full = false;
+			Board next[MAX_MOVE];
+			BoardProbe child[MAX_MOVE];	// (the memory of the positions after all the moves is asked for at the same time)
+			int i = 0;
 
 			foreach_move(move, movelist) {
-				Board next = *board;
+				next[i] = *board;
+				board_update(next + i, move);
+				board_probe_start(child + i, x->book, next + i);
+				++i;
+			}
+			while (i > 0) board_probe_fetch(child + --i);
+			foreach_move(move, movelist) {
+				const int n_moves = x->n_moves, illegal = move->x != PASS && (move->x > H8 || move->flipped == 0 || board_is_occupied(board, move->x));
 
-				if (!line_push(&x->pv, move->x)) { // a full line (the links of a damaged book may go round)
+				if (!extract_all_push(x, move->x)) { // a full line (the links of a damaged book may go round)
 					full = true;
 					break;
 				}
-				board_update(&next, move);
-				extract_all(x, &next);
-				line_pop(&x->pv);
+				x->n_illegal += illegal;
+				extract_all(x, next + i, child + i);
+				x->n_illegal -= illegal;
+				extract_all_pop(x, n_moves);
+				++i;
 			}
 			if (!full) return;
 		}
 	}
-	{
-		Game game;
-
-		line_to_game(&x->init, &x->pv, &game);
-		if (!base_writer_add(x->writer, &game)) x->ok = false;
-		else if (++x->n_lines % 1000 == 0) bprint("extracting %lld games\r", x->n_lines);
-	}
+	if (x->n_illegal) { // (the line up to the first of them)
+		line_to_game(&x->init, &x->pv, &other);
+		game = &other;
+	} else game->hash = game_moves_hash(game);
+	if (!base_writer_add(x->writer, game)) x->ok = false;
+	else if (++x->n_lines % 1000 == 0) bprint("extracting %lld games\r", x->n_lines);
 }
 
 /**
@@ -9897,6 +10462,7 @@ bool book_extract_all(Book *book, const char *file)
 {
 	ExtractAll x;
 	Board board;
+	BoardProbe probe;
 
 	x.book = book;
 	x.n_lines = 0;
@@ -9910,9 +10476,12 @@ bool book_extract_all(Book *book, const char *file)
 	x.writer = base_writer_open(file);
 	if (x.writer == NULL) return false;
 	line_init(&x.pv, BLACK);
-	line_push(&x.pv, F5);
+	line_to_game(&x.init, &x.pv, &x.game); // (a game without any move)
+	x.n_moves = x.n_illegal = 0;
+	extract_all_push(&x, F5);
 	book_clean(book);
-	extract_all(&x, &board);
+	board_probe_start(&probe, book, &board);
+	extract_all(&x, &board, &probe);
 	if (!x.ok) {
 		warn("book extract all: %s is left as it was\n", file);
 		base_writer_abort(x.writer);
@@ -9921,6 +10490,50 @@ bool book_extract_all(Book *book, const char *file)
 	if (!base_writer_close(x.writer)) return false;
 	bprint("%lld games extracted   \n", x.n_lines);
 	return true;
+}
+
+/** What the threads that look for problems in a book share. */
+typedef struct BookProblems {
+	const Book *book;
+	int n_empties;
+	int n_most;                /**< problems to find, at most */
+	long long first, step;     /**< each thread looks at step buckets */
+	struct { const Position **p; int n, size; } found[MAX_THREADS];
+	RaisedFlag failed;
+} BookProblems;
+
+/** @brief Get the two best moves of a position. @return true if the first one is better than the second one. */
+static bool problem_get_moves(const Position *p, const int n_empties, MoveList *movelist, Move **best, Move **second_best)
+{
+	if (board_count_empties(&p->board) != n_empties) return false;
+	position_get_moves(p, &p->board, movelist);
+	*best = movelist_first(movelist);
+	*second_best = *best ? move_next(*best) : NULL;
+	return *second_best && (*best)->score > (*second_best)->score;
+}
+
+static void problems_find(void *v, const int t)
+{
+	BookProblems *x = (BookProblems*) v;
+	MoveList movelist;
+	Move *best, *second_best;
+	long long b;
+
+	x->found[t].n = 0;
+	for (b = x->first + t * x->step; b < MIN((long long) x->book->n, x->first + (t + 1) * x->step) && x->found[t].n < x->n_most; ++b) {
+		const PositionArray *a = x->book->array + b;
+		const Position *p;
+		for (p = a->positions; p < a->positions + a->n; ++p) if (problem_get_moves(p, x->n_empties, &movelist, &best, &second_best)) {
+			if (x->found[t].n == x->found[t].size) {
+				const int size = 2 * x->found[t].size + 1024;
+				const Position **q = (const Position**) realloc((void*) x->found[t].p, size * sizeof *q);
+				if (q == NULL) { flag_set(&x->failed); return; }
+				x->found[t].p = q;
+				x->found[t].size = size;
+			}
+			x->found[t].p[x->found[t].n++] = p;
+		}
+	}
 }
 
 /**
@@ -9932,33 +10545,77 @@ bool book_extract_all(Book *book, const char *file)
  */
 void book_extract_positions(Book *book, const int n_empties, const int n_positions)
 {
-	PositionArray *a;
-	Position *p;
-	MoveList movelist;
-	Move *best, *second_best;
-	int i = 0;
+	BookProblems x;
+	const int n = MIN(book_walk_threads(), MAX_THREADS);
+	int i = 0, k, t;
 	char s[80];
 
-	bprint("Extracting %d positions at %d ...\n", n_positions, n_empties);
-	foreach_position(p, a, book) {
-		if (i == n_positions) break;
-		if (board_count_empties(&p->board) == n_empties) {
-			position_get_moves(p, &p->board, &movelist);
-			best = movelist_first(&movelist);
-			if (best) {
-				second_best = move_next(best);
-				if (second_best && best->score > second_best->score) {
-					++i;
-					board_to_string(&p->board, n_empties & 1, s);
-					bprint("%s %% bm ", s);
-					move_print(best->x, n_empties & 1, stdout);
-					bprint(":%+2d; ba ", best->score);
-					move_print(second_best->x, n_empties & 1, stdout);
-					bprint(":%+2d;\n", second_best->score);
-				}
-			}
+	bprint("Extracting %d positions at %d ...\n", n_positions, n_empties); 
+	memset(&x, 0, sizeof x);
+	x.book = book;
+	x.n_empties = n_empties;
+	// the threads look at n ranges of buckets at the same time, longer and longer; the positions are printed in the order of the book
+	for (x.step = MAX(1024, book->n / 256); i < n_positions && x.first < book->n; x.first += n * x.step, x.step *= 2) {
+		x.n_most = n_positions - i;
+		book_run_each(n, problems_find, &x);
+		if (flag_is_set(&x.failed)) { warn("Cannot allocate the memory to extract the positions\n"); break; }
+		for (t = 0; t < n; ++t) for (k = 0; k < x.found[t].n && i < n_positions; ++k) {
+			const Position *p = x.found[t].p[k];
+			MoveList movelist;
+			Move *best, *second_best;
+
+			problem_get_moves(p, n_empties, &movelist, &best, &second_best);
+			++i;
+			board_to_string(&p->board, n_empties & 1, s);
+			bprint("%s %% bm ", s);
+			move_print(best->x, n_empties & 1, stdout);
+			bprint(":%+2d; ba ", best->score);
+			move_print(second_best->x, n_empties & 1, stdout);
+			bprint(":%+2d;\n", second_best->score);
 		}
 	}
+	for (t = 0; t < n; ++t) free((void*) x.found[t].p);
+}
+
+/** Numbers of book stats */
+typedef struct BookStats {
+	unsigned long long n_hash[256];
+	unsigned long long n_pos[61], n_leaf[61], n_link[61], n_terminal[61];
+	unsigned long long n_score[129];
+	unsigned long long n_bad_stage, n_bad_score;
+} BookStats;
+
+// a damaged book may hold boards with more than 60 empties, and scores out of -64..64 (up to +/-127,
+// what the book file can hold): they are counted apart (up to v4.5.5-nikque.15 they were counted out of
+// the tables)
+static void stats_look(void *v, const Book *book, const int first, const int last, const void *data)
+{
+	BookStats *t = (BookStats*) v;
+	const PositionArray *a;
+	const Position *p;
+
+	(void) data;
+	for (a = book->array + first; a < book->array + last; ++a) {
+		++t->n_hash[MIN(a->n, 255)];
+		for (p = a->positions; p < a->positions + a->n; ++p) {
+			const int e = board_count_empties(&p->board);
+			if (p->score.value < SCORE_MIN || p->score.value > SCORE_MAX) ++t->n_bad_score;
+			else ++t->n_score[64 + p->score.value];
+			if (e > 60) { ++t->n_bad_stage; continue; }
+			++t->n_pos[e];
+			if (p->leaf.move != NOMOVE) ++t->n_leaf[e];
+			if (p->n_link == 0) ++t->n_terminal[e];
+			t->n_link[e] += p->n_link;
+		}
+	}
+}
+
+static void stats_add(void *v, const void *part)
+{
+	unsigned long long *t = (unsigned long long*) v;
+	const unsigned long long *p = (const unsigned long long*) part;
+	size_t i;
+	for (i = 0; i < sizeof (BookStats) / sizeof *t; ++i) t[i] += p[i];
 }
 
 /**
@@ -9968,53 +10625,28 @@ void book_extract_positions(Book *book, const int n_empties, const int n_positio
  */
 void book_stats(Book *book)
 {
-	PositionArray *a;
-	Position *p;
+	BookStats t;
 	int i;
-	unsigned long long n_hash[256];
-	unsigned long long n_pos[61], n_leaf[61], n_link[61], n_terminal[61];
-	unsigned long long n_score[129];
-	unsigned long long n_bad_stage, n_bad_score;
+
+	memset(&t, 0, sizeof t);
+	book_gather(book, &t, sizeof t, stats_look, stats_add, NULL);
 
 	printf("\n\nBook statistics:\n");
 
 	printf("\nHash distribution:\n");
-	for (i = 0; i < 256; ++i) n_hash[i] = 0;
-	for (a = book->array; a < book->array + book->n; ++a) {
-		if (a->n < 256) ++n_hash[a->n];
-		else ++n_hash[255];
-	}
 	printf("index    positions\n");
-	for (i = 0; i < 255; ++i) if (n_hash[i]) printf("%5d %12llu\n", i, n_hash[i]);
-	if (n_hash[i]) printf(">%4d %12llu\n", i - 1, n_hash[i]);
+	for (i = 0; i < 255; ++i) if (t.n_hash[i]) printf("%5d %12llu\n", i, t.n_hash[i]);
+	if (t.n_hash[i]) printf(">%4d %12llu\n", i - 1, t.n_hash[i]);
 
 	printf("\nStage distribution:\n");
 	printf("stage    positions        links       leaves      terminal nodes\n");
-	for (i = 0; i < 61; ++i) n_pos[i] = n_leaf[i] = n_link[i] = n_terminal[i] = 0;
-	// a damaged book may hold boards with more than 60 empties, and scores out of -64..64 (up to +/-127,
-	// what the book file can hold): they are counted apart (up to v4.5.5-nikque.15 they were counted out of
-	// the tables)
-	n_bad_stage = n_bad_score = 0;
-	foreach_position(p, a, book) {
-		i = board_count_empties(&p->board);
-		if (i > 60) { ++n_bad_stage; continue; }
-		++n_pos[i];
-		if (p->leaf.move != NOMOVE) ++n_leaf[i];
-		if (p->n_link == 0) ++n_terminal[i];
-		n_link[i] += p->n_link;
-	}
-	for (i = 0; i < 61; ++i) if (n_pos[i]) printf("%5d %12llu %12llu %12llu %12llu\n", i, n_pos[i], n_link[i], n_leaf[i], n_terminal[i]);
-	if (n_bad_stage) printf("more than 60 empties (damaged): %llu positions\n", n_bad_stage);
-
+	for (i = 0; i < 61; ++i) if (t.n_pos[i]) printf("%5d %12llu %12llu %12llu %12llu\n", i, t.n_pos[i], t.n_link[i], t.n_leaf[i], t.n_terminal[i]);
+	if (t.n_bad_stage) printf("more than 60 empties (damaged): %llu positions\n", t.n_bad_stage);
+		
 	printf("\nBest Score Distribution:\n");
 	printf("Score    positions\n");
-	for (i = 0; i < 129; ++i) n_score[i] = 0;
-	foreach_position(p, a, book) {
-		if (p->score.value < SCORE_MIN || p->score.value > SCORE_MAX) ++n_bad_score;
-		else ++n_score[64 + p->score.value];
-	}
-	for (i = 0; i < 129; ++i) if (n_score[i]) printf("%+5d %12llu\n", i - 64, n_score[i]);
-	if (n_bad_score) printf("out of -64..+64: %llu positions\n", n_bad_score);
+	for (i = 0; i < 129; ++i) if (t.n_score[i]) printf("%+5d %12llu\n", i - 64, t.n_score[i]);
+	if (t.n_bad_score) printf("out of -64..+64: %llu positions\n", t.n_bad_score);
 	printf("\n\n");
 	fflush(stdout);
 }
@@ -10028,7 +10660,10 @@ void book_stats(Book *book)
  */
 void book_feed_hash(const Book *book, Board *board, Search *search)
 {
-	board_feed_hash(board, book, search, true);
+	BoardProbe probe;
+
+	board_probe_start(&probe, book, board);
+	board_feed_hash(board, &probe, book, search, true);
 }
 
 /*

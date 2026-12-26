@@ -6,7 +6,7 @@
  * The keys are shared out by their hash between 1,024 small tables that grow by themselves, each with its lock. A thread keeps the
  * keys of each table aside, and puts 32 of them at a time (KeySetBuffer): the lock and the waits for the memory are shared by them.
  *
- * A key is one number of 64 bits, or two of them (a position): never 0, nor two times 0.
+ * A key is one number of 64 bits, two of them (a position) or three (a position and a move): the first two are never both 0.
  *
  * @date 2026
  * @author Nikque
@@ -29,18 +29,18 @@ typedef struct KeySetPart {
 } KeySetPart;
 
 typedef struct KeySet {
-	int words;               /**< numbers of a key: 1 or 2 */
+	int words;               /**< numbers of a key: 1 to 3 */
 	KeySetPart part[KEY_SET_PARTS];
 } KeySet;
 
 /** The keys that a thread is going to put in a set */
 typedef struct KeySetBuffer {
 	KeySet *set;
-	struct KeySetRoom { unsigned long long key[2 * KEY_SET_ROOM], hash[KEY_SET_ROOM]; } *room;
+	struct KeySetRoom { unsigned long long key[3 * KEY_SET_ROOM], hash[KEY_SET_ROOM]; } *room;
 	unsigned char n[KEY_SET_PARTS];
 } KeySetBuffer;
 
-/** @brief Make an empty set of keys of 1 or 2 numbers. */
+/** @brief Make an empty set of keys of 1 to 3 numbers. */
 static KeySet* key_set_new(const int words)
 {
 	KeySet *set = (KeySet*) calloc(1, sizeof *set);
@@ -66,9 +66,10 @@ static unsigned long long key_set_count(const KeySet *set)
 	return n;
 }
 
-/** @brief Mix the bits of two numbers (the high bits choose the table, the low ones the place in it). */
-static inline unsigned long long key_set_hash(const unsigned long long a, const unsigned long long b)
+/** @return the hash of a key (its high bits choose the table, the low ones the place in it). */
+static inline unsigned long long key_set_hash(const unsigned long long *k, const int words)
 {
+	const unsigned long long a = k[0], b = words == 1 ? 0 : words == 2 ? k[1] : k[1] ^ k[2] << 58 ^ k[2];
 	unsigned long long h = (a ^ (b << 32 | b >> 32) * 0xC2B2AE3D27D4EB4FULL) * 0x9E3779B97F4A7C15ULL;
 	h = (h ^ h >> 32) * 0xD6E8FEB86659FD93ULL;
 	return h ^ h >> 32;
@@ -80,19 +81,24 @@ static inline unsigned int key_set_place(const unsigned long long h, const unsig
 	return (unsigned int) ((h & 0xFFFFFFFFULL) * size >> 32);
 }
 
+/** @return true if a place holds no key. */
+static inline bool key_set_is_free(const unsigned long long *place, const int words)
+{
+	return (words == 1 ? place[0] : place[0] | place[1]) == 0;
+}
+
 /** @return 1 if the key was not there, else 0. */
 static inline unsigned int key_set_put(unsigned long long *key, const unsigned int size, const int words, const unsigned long long *k, const unsigned long long h)
 {
 	unsigned int s = key_set_place(h, size);
+	unsigned long long *p;
+	int i;
 
-	if (words == 1) {
-		for (; key[s]; s = s + 1 < size ? s + 1 : 0) if (key[s] == k[0]) return 0;
-		key[s] = k[0];
-	} else {
-		for (; key[2 * (size_t) s] | key[2 * (size_t) s + 1]; s = s + 1 < size ? s + 1 : 0) if (key[2 * (size_t) s] == k[0] && key[2 * (size_t) s + 1] == k[1]) return 0;
-		key[2 * (size_t) s] = k[0];
-		key[2 * (size_t) s + 1] = k[1];
+	for (p = key + (size_t) s * words; !key_set_is_free(p, words); p = key + (size_t) s * words) {
+		if (p[0] == k[0] && (words == 1 || (p[1] == k[1] && (words == 2 || p[2] == k[2])))) return 0;
+		if (++s == size) s = 0;
 	}
+	for (i = 0; i < words; ++i) p[i] = k[i];
 	return 1;
 }
 
@@ -106,7 +112,7 @@ static void key_set_grow(KeySetPart *p, const int words)
 	if (key == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
 	for (s = 0; s < p->size; ++s) {
 		const unsigned long long *k = p->key + (size_t) s * words;
-		if (k[0] | k[words - 1]) key_set_put(key, size, words, k, key_set_hash(k[0], words == 1 ? 0 : k[1]));
+		if (!key_set_is_free(k, words)) key_set_put(key, size, words, k, key_set_hash(k, words));
 	}
 	free(p->key);
 	p->key = key;
@@ -143,15 +149,16 @@ static void key_set_buffer_close(KeySetBuffer *b)
 	free(b->room);
 }
 
-/** @brief Add a key (k1: its second number, 0 if the keys of the set have one). */
-static inline void key_set_buffer_add(KeySetBuffer *b, const unsigned long long k0, const unsigned long long k1)
+/** @brief Add a key. */
+static inline void key_set_buffer_add(KeySetBuffer *b, const unsigned long long *k)
 {
-	const unsigned long long h = key_set_hash(k0, k1);
+	const int words = b->set->words;
+	const unsigned long long h = key_set_hash(k, words);
 	const int i = (int) (h >> 54), n = b->n[i];
 	struct KeySetRoom *r = b->room + i;
+	int j;
 
-	if (b->set->words == 1) r->key[n] = k0;
-	else { r->key[2 * n] = k0; r->key[2 * n + 1] = k1; }
+	for (j = 0; j < words; ++j) r->key[n * words + j] = k[j];
 	r->hash[n] = h;
 	if ((b->n[i] = (unsigned char) (n + 1)) == KEY_SET_ROOM) {
 		key_set_add(b->set, i, r->key, r->hash, KEY_SET_ROOM);

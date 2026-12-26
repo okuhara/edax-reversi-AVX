@@ -855,9 +855,12 @@ void quick_count_games(const Board *board, const int depth, const bool count_pas
 void position_set_add(KeySetBuffer *set, const Board *board)
 {
 	Board u;
+	unsigned long long key[2];
 
 	board_unique(board, &u);
-	key_set_buffer_add(set, u.player, u.opponent);
+	key[0] = u.player;
+	key[1] = u.opponent;
+	key_set_buffer_add(set, key);
 }
 
 unsigned long long shape_unique(unsigned long long);
@@ -898,7 +901,10 @@ static void next_positions_run(void *v, const int t)
 			}
 			for (j = 0; j < n; ++j) {
 				if (p->next) position_set_add(b, next + j);
-				if (p->shape) key_set_buffer_add(b + 1, shape_unique(next[j].player | next[j].opponent), 0);
+				if (p->shape) {
+					const unsigned long long shape = shape_unique(next[j].player | next[j].opponent);
+					key_set_buffer_add(b + 1, &shape);
+				}
 			}
 		}
 	}

@@ -24,6 +24,8 @@ The final audit of v4.5.5-nikque.8 adds `mergetwice` (a second merge does not ta
 
 `expandredo` searches the second of two expansions before the first, whose new position is a move of the new position of the second: when the first is applied, the second has old links, is searched again, then applied, and the book is the one of `position_expand` (the first, then the second).
 
+`oldbook` makes book files byte by byte, as the former versions wrote them (80,068 positions, with the values at the ends of what each field holds), and checks that they are read as they are, saved again with the same bytes, and merged, with 1 and 8 threads; 20 damaged files must be refused. `bookcounts` and `mergehint` check two tables that the book keeps in memory. `textfile` and `basefast` check that game files are read and written in the same way with 1, 4 and 12 threads.
+
 Additional case names are listed in `tests/regression.c`. Some cases write small `audit-*` files in the current directory. Run them from a disposable checkout if you want to keep the source directory clean. The cases that read `tests/merge-complete-fixture.dat` (`gtp`, `bookio`, `truncated`, `mergefile`, ...) fail with the exit code 2 when it is not in the current directory, as a case does when a file of its own cannot be opened (up to v4.5.5-nikque.26 they crashed).
 
 To check that `book correct`, `book leaf recalculate`, `book deepen` and `book learn` go on from a book saved before they ended (the progress marks, removed when the command ends; the level given by `book deepen`; the progress file `<book-file>.learn`), run `python tests/book-resume.py bin/wEdax-x86-64-v4.exe bin/data/eval.dat` (one thread, a few seconds; `--old <exe>`: a version without marks reads a book with marks as a damaged book).
