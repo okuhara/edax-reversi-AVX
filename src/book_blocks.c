@@ -3,7 +3,7 @@
  *
  * Book files read and written by several threads (included by book.c, which it needs the positions of).
  *
- * A file is read by blocks of whole records: a few threads read the next blocks, that one of them cuts at the end of a
+ * A file is read by blocks of whole records: one thread, or a few, read the next blocks, that one of them cuts at the end of a
  * record (BookReader), while the threads of the book functions decode the blocks already read, each one its own block
  * (book_run_each, see book_run.h). The number of the first position of each block is known, so what the threads do with
  * the positions does not depend on which thread takes which block. The blocks come by batches: a function that changes
@@ -27,7 +27,8 @@
 #define BOOK_BLOCK_SIZE (1u << 20)   /**< bytes read for a block */
 #define BOOK_BATCH_BLOCKS 96         /**< blocks of a batch, at most */
 #define BOOK_RECORD_ROOM 1024        /**< more than the largest record */
-#define BOOK_READ_THREADS 8          /**< threads that read a file at the same time, at most (each one its own blocks: a copy from the memory of the system, or a fast disk, serves several of them) */
+#define BOOK_READ_THREADS 8          /**< threads that read a file at the same time, at most (each one its own blocks), while it comes fast: see book_batch_read */
+#define BOOK_READ_FAST 1             /**< blocks read in a millisecond (1 GB a second) by a file that comes fast */
 
 typedef struct BookBlock {
 	unsigned char *data;       /**< whole records */
@@ -50,6 +51,7 @@ typedef struct BookBatch {
 typedef struct BookReader {
 	FILE *f[BOOK_READ_THREADS];/**< the file, opened once for each thread that reads it */
 	int n_files;
+	int n_threads;             /**< threads that read the next batch */
 	long long start, end;      /**< places of the first position and of the end of the file */
 	long long next_raw;        /**< place of the next block to read */
 	long long n_used;          /**< bytes of the positions of the blocks cut so far */
@@ -89,17 +91,26 @@ static void* book_raw_read(void *v)
 	return NULL;
 }
 
+/**
+ * @brief Read a batch: its raw blocks, that are then cut at the end of a record.
+ *
+ * One thread reads the first batch from its start to its end. The next ones are read by several threads if the file comes fast (it is
+ * in the memory of the system, or on a fast disk): the threads share the copy. On a hard disk, threads that read here and there make
+ * the disk go back and forth: a file that comes slowly is read by one thread, in order.
+ */
 static void* book_batch_read(void *v)
 {
 	BookReader *r = (BookReader*) v;
 	BookBatch *b = r->batch + r->next;
 	BookReadWorker w[BOOK_READ_THREADS];
+	const long long t = real_clock();
 	volatile int next = 0;
 	int i;
 
-	for (i = 0; i < r->n_files; ++i) { w[i].r = r; w[i].next = &next; w[i].id = i; }
-	thread_run_workers(book_raw_read, w, sizeof *w, r->n_files, true, false);
+	for (i = 0; i < r->n_threads; ++i) { w[i].r = r; w[i].next = &next; w[i].id = i; }
+	thread_run_workers(book_raw_read, w, sizeof *w, r->n_threads, true, false);
 	r->next_raw += (long long) r->n_blocks * BOOK_BLOCK_SIZE;
+	r->n_threads = r->n_blocks >= (real_clock() - t) * BOOK_READ_FAST ? r->n_files : 1;
 
 	b->n = 0;
 	b->first = r->n_cut;
@@ -169,6 +180,7 @@ static bool book_reader_open(BookReader *r, const char *file, const long long st
 		setvbuf(f, NULL, _IONBF, 0);
 		r->f[r->n_files++] = f;
 	}
+	r->n_threads = 1;
 	r->memory = (unsigned char*) malloc(2 * r->n_blocks * room);
 	if (r->memory == NULL) return false;
 	for (k = 0; k < 2; ++k) for (i = 0; i < r->n_blocks; ++i) r->batch[k].block[i].raw = r->memory + (k * r->n_blocks + i) * room + BOOK_RECORD_ROOM;
