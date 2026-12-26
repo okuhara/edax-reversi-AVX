@@ -602,6 +602,7 @@ void search_init_with(Search *search, const int n_task, const int hash_bits)
 	search->options.time = TIME_MAX;
 	search->options.time_per_move = false;
 	search->options.time_max = 0;
+	search->options.time_least = 100;
 	search->options.time_left = 0;
 	search->n_lazy = 0;
 	search->lazy_helper = false;
@@ -881,6 +882,18 @@ int solvable_depth(const long long limit, int n_tasks)
 }
 
 /**
+ * @brief The least time of a move: 100 ms, or less when the clock has less than that for each move left.
+ *
+ * @param left clock left in ms.
+ * @param empties empties of the position.
+ * @return time in ms.
+ */
+long long search_least_time(const long long left, const int empties)
+{
+	return MIN(MAX(left / MAX((empties + 1) / 2, 1) - 20, 1), 100);
+}
+
+/**
  * @brief The time of a move for time-ext: the time of Edax.
  *
  * T as search_time_init() with a game time (Edax starts no iteration after T/4 and stops at T, but extends it once,
@@ -897,7 +910,7 @@ void search_edax_clock(const long long left, const int empties, const int n_task
 {
 	const int sd = solvable_depth(left / 10, n_tasks);
 	const int d = MAX((empties - sd) / 2, 2);
-	const long long t = MAX(left / d - 10, 100);
+	const long long t = MAX(left / d - 10, search_least_time(left, empties));
 
 	*time = t;
 	*time_max = MAX(*time, MIN(left / 3, (long long) (options.time_ext_max * *time)));
@@ -917,6 +930,7 @@ void search_set_game_time(Search *search, const long long t)
 	search->options.time_per_move = false;
 	search->options.time = t;
 	search->options.time_max = 0;
+	search->options.time_least = 100;
 	search->options.time_left = 0;
 }
 
@@ -934,6 +948,7 @@ void search_set_move_time(Search *search, const long long t)
 	search->options.time_per_move = true;
 	search->options.time = t;
 	search->options.time_max = 0;
+	search->options.time_least = 100;
 	search->options.time_left = 0;
 }
 
@@ -953,6 +968,7 @@ void search_set_move_time_limit(Search *search, const long long t, const long lo
 	search->options.time_per_move = true;
 	search->options.time = t;
 	search->options.time_max = (tmax >= t) ? tmax : 0;
+	search->options.time_least = 100;
 	search->options.time_left = 0;
 }
 
@@ -971,7 +987,7 @@ bool search_time_ext_on(const Search *search)
 static void search_time_ext_apply(Search *search)
 {
 	const long long base = search->time.base;
-	const long long tmax = MAX(base, MAX(search->options.time_max - 10, 100));
+	const long long tmax = MAX(base, MAX(search->options.time_max - 10, search->options.time_least));
 	const long long target = MIN(tmax, base);
 	long long e = target;
 
@@ -984,7 +1000,7 @@ static void search_time_ext_apply(Search *search)
 /** time_ext: the time of the move is set (from the start of this move, at the given time spent) */
 static void search_time_ext_init(Search *search, const long long spent)
 {
-	search->time.base = MAX(search->options.time - 10, 100);
+	search->time.base = MAX(search->options.time - 10, search->options.time_least);
 	search->time.start = spent; // (the iterations are timed apart: after a hit of the pondering, those before count)
 	search->time.target = search->time.base; // (last: it turns time_ext on)
 }
@@ -1027,7 +1043,7 @@ void search_time_init(Search *search)
 	search->time.target = 0; // (time_ext off until search_time_ext_init())
 	search->time.iter_start = search->time.last_iter = search->time.prev_iter = 0;
 	if (search->options.time_per_move) {
-		const long long t = MAX(search->options.time - 10, 100);
+		const long long t = MAX(search->options.time - 10, search->options.time_least);
 		search->time.extra = t;
 		search->time.maxi = t * 99 / 100;
 		search->time.mini = t * 9 / 10;
@@ -1039,7 +1055,7 @@ void search_time_init(Search *search)
 		long long t = search->options.time;
 		const int sd = solvable_depth(t / 10, search_count_tasks(search)); // depth solvable with 10% of the time
 		const int d = MAX((search->eval.n_empties - sd) / 2, 2); // unsolvable ply to play
-		t = MAX(t / d - 10, 100); // keep 0.25 s./remaining move, make at least 1s. available
+		t = MAX(t / d - 10, search->options.time_least); // keep 0.25 s./remaining move, make at least 0.1 s available (less when the clock has less)
 		search->time.extra = t;
 		search->time.maxi = t * 3 / 4;
 		search->time.mini = t / 4;
@@ -1067,7 +1083,7 @@ void search_time_reset(Search *search, const Board *initial_board)
 
 	search->time.target = 0; // (time_ext off until search_time_ext_init())
 	if (search->options.time_per_move) {
-		const long long t = MAX(search->options.time - 10, 100);
+		const long long t = MAX(search->options.time - 10, search->options.time_least);
 		search->time.extra = spent + t;
 		search->time.maxi = spent + t * 99 / 100;
 		search->time.mini = spent + t * 9 / 10;
@@ -1079,7 +1095,7 @@ void search_time_reset(Search *search, const Board *initial_board)
 		long long t = search->options.time;
 		const int sd = solvable_depth(t / 10, search_count_tasks(search)); // depth solvable with 10% of the time
 		const int d = MAX((n_empties - sd) / 2, 2); // unsolvable ply to play
-		t = MAX(t / d - 10, 100); // keep 0.25 s./remaining move, make at least 0.1 s available
+		t = MAX(t / d - 10, search->options.time_least); // keep 0.25 s./remaining move, make at least 0.1 s available (less when the clock has less)
 		search->time.extra = spent + t;
 		search->time.maxi = spent + t * 3 / 4;
 		search->time.mini = spent + t / 4;
@@ -1105,7 +1121,7 @@ void search_adjust_time(Search *search, const bool once)
 {
 	lock(&search->clock_set->lock); // (play_go() may give the pondering the time of a move meanwhile: see search_run())
 	if (!search->options.time_per_move) {
-		const long long t = MAX(search->time.extra, MAX(search->options.time - search_time(search) - 10, 100) / 2);
+		const long long t = MAX(search->time.extra, MAX(search->options.time - search_time(search) - 10, search->options.time_least) / 2);
 		search->time.mini = MIN(search->time.maxi, t);
 		search->time.maxi = MIN(search->time.mini * 4 / 3, t);
 		search->time.extra = MIN(search->time.maxi * 4 / 3, t);

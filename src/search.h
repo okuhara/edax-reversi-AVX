@@ -119,6 +119,7 @@ typedef struct Search {
 		long long time;                           /**< time in sec. */
 		bool time_per_move;                       /**< time_per_move or per game ?*/
 		long long time_left;                      /**< clock left when the time of a move is taken from it (0: not so) */
+		long long time_least;                     /**< least time of a move in ms: 100, or less when the clock has less for each move left (search_least_time()) */
 		long long time_max;                       /**< longest time of a move when it may stretch (0: fixed, as before) */
 		int verbosity;                            /**< verbosity level */
 		bool keep_date;                           /**< keep date */
@@ -278,6 +279,7 @@ int search_count_tasks(const Search *);
 
 bool is_depth_solving(const int, const int);
 int solvable_depth(const long long, int);
+long long search_least_time(const long long, const int);
 void search_edax_clock(const long long, const int, const int, long long*, long long*);
 void search_update_speed(Search*);
 void pv_debug(Search*, const Move*, FILE*);

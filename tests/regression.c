@@ -348,6 +348,20 @@ static int case_after_37(const char *t)
   init_engine(1);options.can_ponder=true;options.level=60;UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);clock_t c0;long long least=1000;
   for(int i=0;i<40;++i){search_cleanup(&play->search);play_ponder(play);relax(30);c0=clock();play_stop_pondering(play);const long long lost=(long long)(clock()-c0)*1000/CLOCKS_PER_SEC;if(lost<least)least=lost;}
   printf("PONDERSTOP the fastest of 40 stops: %lld ms (less than 8 expected)\n",least);play_free(play);ui_delete(ui);if(least>=8)return 2;}
+ /* a move does not take longer than what the clock has left; with 120 ms or more for each move left, 100 ms at least as before */
+ else if(!strcmp(t,"lateclock")){
+  init_engine(1);UI *ui=ui_new();Play *play=ui->play;play_init(play,&ui->book);play_new(play);options.play_type=EDAX_TIME_PER_GAME;options.time_ext=1;int bad=0;
+  static const struct{int left,empties;long long least,most;}q[]={{40,20,1,20},{1,20,1,1},{150,1,40,140},{300,20,10,140},{1000,40,30,120},{1000,20,80,490},{3000,20,100,1490},{20000,40,100,5000}};
+  for(int k=0;k<8;++k){
+   play->board=late_board(q[k].empties);play->player=BLACK;play_adjust_time(play,q[k].left,0);search_set_board(&play->search,&play->board,BLACK);
+#ifdef BEFORE_38
+   play_set_search_time(play,&play->search);
+#else
+   play_set_search_time(play,&play->search,0);
+#endif
+   search_time_init(&play->search);const long long ms=play->search.time.extra;const bool good=q[k].least<=ms&&ms<=q[k].most;bad+=!good;
+   printf("LATECLOCK %d ms left, %d empties: a search of %lld ms at most (%lld to %lld expected)\n",q[k].left,q[k].empties,ms,q[k].least,q[k].most);}
+  play_free(play);ui_delete(ui);if(bad)return 2;}
  /* Cassio: a position that must pass, found again in the hash table; a search stopped at once gives no result of the position before */
  else if(!strcmp(t,"cassiopass")){
   init_engine(1);Engine *e=calloc(1,sizeof *e);e->search=engine_create_search();int n=0;

@@ -302,17 +302,20 @@ static int play_level(void)
 static void play_set_search_time(Play *play, Search *search, const long long waited)
 {
 	const long long left = MAX(play->time[play->player].left - waited, 1);
+	const int empties = board_count_empties(&play->board);
 
 	if (options.play_type == EDAX_TIME_PER_MOVE) {
 		search_set_move_time(search, options.time);
 	} else if (options.time_ext && options.play_type == EDAX_TIME_PER_GAME) {
 		long long t, tmax;
-		search_edax_clock(left, board_count_empties(&play->board), search_count_tasks(search), &t, &tmax);
+		search_edax_clock(left, empties, search_count_tasks(search), &t, &tmax);
 		// (tmax = t: no room to stretch, but still no iteration that cannot end in time)
 		search_set_move_time_limit(search, t, tmax);
 		search->options.time_left = left;
+		search->options.time_least = search_least_time(left, empties);
 	} else {
 		search_set_game_time(search, left);
+		if (options.play_type == EDAX_TIME_PER_GAME) search->options.time_least = search_least_time(left, empties);
 	}
 }
 

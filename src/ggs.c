@@ -147,6 +147,10 @@ typedef struct GGSClient {
 	bool is_playing;            /**< is Edax playing ? */
 	char playing_id[64];        /**< match id of our latest match ("": none); match_on/off also hold the watched matches */
 	bool send_failed;           /**< a text could not be sent to its end: nothing follows it */
+	struct {
+		char game[64];          /**< id of the game ("": none) */
+		int left;               /**< time that Edax has left in it at least, by its own count (ms) */
+	} own_clock[2];             /**< by color of Edax: GGS tells the clocks in whole seconds */
 	long long last_refresh;     /**< date of last refresh */
 	struct {
 		char *cmd;              /**< command */
@@ -1276,6 +1280,8 @@ static void ui_ggs_play(UI *ui, int turn) {
 	char move[4], line[32];
 	static const char *search_state_array[6] = {"running", "interrupted", "stop pondering", "out of time", "stopped on user demand", "completed"};
 	char search_state[32];
+	bool same_game;
+	int left_before;
 
 	if (ui->is_same_play) {
 		play = ui->play;
@@ -1306,16 +1312,25 @@ static void ui_ggs_play(UI *ui, int turn) {
 	}
 
 	result = &play->result;
+	
+	// GGS tells the time in whole seconds: under one second, it is the time that is left by our own count (up to
+	// v4.5.5-nikque.37 always 1 s: the last moves went on after the end of the time). Once this count is over, the main
+	// time may be over too (the extension runs), or almost: 0.1 s.
+	same_game = (ui->ggs->own_clock[turn].game[0] && strcmp(ui->ggs->own_clock[turn].game, ui->ggs->board.id) == 0);
+	if (remaining_time < 1000 && same_game) remaining_time = MIN(MAX(ui->ggs->own_clock[turn].left, 100), 1000);
+	left_before = MAX(remaining_time, 1000 * !same_game);
 
 	if (remaining_time > 60000) remaining_time -= 10000; // keep 10s. for safety.
 	else if (remaining_time > 10000) remaining_time -= 2000; // keep 2s. for safety.
-	if (remaining_time < 1000) remaining_time = 1000; // set time to at list 1ms
+	if (remaining_time < 1000 && !same_game) remaining_time = 1000; // (joined with less than 1 s)
 	play_adjust_time(play, remaining_time, extra_time);
 
 	ggs_printf("<ggs: go thinking>\n");
 	play_go(play, false);
 
 	real_time += time_clock();
+	snprintf(ui->ggs->own_clock[turn].game, sizeof ui->ggs->own_clock[turn].game, "%s", ui->ggs->board.id);
+	ui->ggs->own_clock[turn].left = left_before - (int) real_time - 1;
 
 	move_to_string(result->move, play->player, move);
 
