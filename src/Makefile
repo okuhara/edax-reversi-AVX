@@ -351,7 +351,8 @@ pgo-build:
 	cd $(BIN); echo -e 'count games 10\ncount positions 9\n' | ./$(EXE) 
 	cd $(BIN); ./$(EXE) -l 60 -solve ../problem/fforum-20-39.obf
 	cd $(BIN); ./$(EXE) -l 18 -auto-store on -auto-start on -repeat 2 -auto-quit on -mode 2 -book-file book.pgo
-	rm -f ../bin/book.pgo ../bin/book.pgo.store
+	cd $(BIN); ./$(EXE) -n 4 -l 1 -h 14 -verbose 0 -book-file book.pgo < ../src/pgo-book.txt > /dev/null
+	rm -f $(BIN)/*.pgo $(BIN)/*.pgo.*
 	$(PGO)	
 	$(CC) $(CFLAGS) $(LTOFLAG) $(PGO_USE) all.c -s -o $(BIN)/$(EXE) $(LIBS)
 

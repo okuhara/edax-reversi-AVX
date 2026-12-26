@@ -1,0 +1,40 @@
+book verbose 0
+book new 1 24
+book deviate2 2 3
+book leaf recalculate 1 2
+book fill 2
+book new 1 24
+book deviate2 3 5
+book save book-b.pgo
+book new 1 24
+book deviate 2 4
+book merge book-b.pgo
+book save book-c.pgo
+book load book-c.pgo
+book fix
+book negamax
+book fix
+book negamax
+book fix
+book negamax
+book fix
+book negamax
+book fix
+book negamax
+book fix
+book negamax
+book fix
+book negamax
+book fix
+book negamax
+book deviate3 3 5
+book merge book-c.pgo
+book info
+book stats
+book export book-d.pgo
+book import book-d.pgo
+book fix
+book load book-c.pgo
+book depth 18
+book prune
+book subtree

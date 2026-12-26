@@ -104,10 +104,13 @@ clang-a64-v9:
 	clang-cl --target=aarch64-win32-msvc -march=armv9-a $(VC_FLAGS) /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-armv9a.exe /link /VERSION:4.5
 
 # Profile-guided builds (used for the release binaries): an instrumented build is trained
-# on single-thread runs (so the profile is reproducible), then linked again with the profile.
+# on single-thread runs (so the profile of the search is reproducible) and on a run of the book functions with several
+# threads, then linked again with the profile.
 # Build the x86 targets from a native x86 prompt (vcvarsall x86): the instrumented exe needs the x86 pgort140.dll.
 PGO_SOLVE = -n 1 -l 60 -solve ..\problem\fforum-20-39.obf
 PGO_PLAY = -n 1 -l 18 -auto-store on -auto-start on -repeat 2 -auto-quit on -mode 2 -book-file book.pgo
+# the functions of the book (negamax, fix, merge, deviate...), with several threads and hardly any search
+PGO_BOOK = -n 4 -l 1 -h 14 -verbose 0 -book-file book.pgo < ..\src\pgo-book.txt
 # The eval.dat that the profile runs read; pgo-record.cmd writes its SHA-256 in ..\bin\pgo-build.txt
 # with the SHA-256 of the program and the commit (package-release.py checks them).
 PGO_EVAL = ..\bin\data\eval.dat
@@ -116,7 +119,8 @@ vc-pgo-x64-v4:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX512 /vlen=256 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v4.exe /link /LTCG:PGI /VERSION:4.5 /d2:-vzeroupper-
 	cd ..\bin && .\wEdax-x86-64-v4.exe $(PGO_SOLVE) && .\wEdax-x86-64-v4.exe $(PGO_PLAY)
-	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
+#	cd ..\bin && .\wEdax-x86-64-v4.exe $(PGO_BOOK)
+	-del ..\bin\*.pgo ..\bin\*.pgo.*
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64-v4.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64-v4.pgd /VERSION:4.5 /d2:-vzeroupper-
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-64-v4.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86-64-v4*.pgc ..\bin\wEdax-x86-64-v4.pgd
@@ -126,7 +130,8 @@ vc-pgo-x64-v3:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /D HAS_CPU_64 /arch:AVX2 /D POPCOUNT all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /LTCG:PGI /VERSION:4.5 /d2:-vzeroupper-
 	cd ..\bin && .\wEdax-x86-64-v3.exe $(PGO_SOLVE) && .\wEdax-x86-64-v3.exe $(PGO_PLAY)
-	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
+#	cd ..\bin && .\wEdax-x86-64-v3.exe $(PGO_BOOK)
+	-del ..\bin\*.pgo ..\bin\*.pgo.*
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64-v3.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64-v3.pgd /VERSION:4.5 /d2:-vzeroupper-
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-64-v3.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86-64-v3*.pgc ..\bin\wEdax-x86-64-v3.pgd
@@ -136,7 +141,8 @@ vc-pgo-x64:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-x86-64.exe /link /LTCG:PGI /VERSION:4.5
 	cd ..\bin && .\wEdax-x86-64.exe $(PGO_SOLVE) && .\wEdax-x86-64.exe $(PGO_PLAY)
-	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
+#	cd ..\bin && .\wEdax-x86-64.exe $(PGO_BOOK)
+	-del ..\bin\*.pgo ..\bin\*.pgo.*
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-64.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-64.pgd /VERSION:4.5
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-64.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86-64*.pgc ..\bin\wEdax-x86-64.pgd
@@ -146,7 +152,8 @@ vc-pgo-x86-sse:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /D hasSSE2 all.c ws2_32.lib /Fe..\bin\wEdax-x86-sse.exe /link /LTCG:PGI /VERSION:4.5
 	cd ..\bin && .\wEdax-x86-sse.exe $(PGO_SOLVE) && .\wEdax-x86-sse.exe $(PGO_PLAY)
-	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
+#	cd ..\bin && .\wEdax-x86-sse.exe $(PGO_BOOK)
+	-del ..\bin\*.pgo ..\bin\*.pgo.*
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86-sse.exe /LTCG:PGO /PGD:..\bin\wEdax-x86-sse.pgd /VERSION:4.5
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86-sse.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86-sse*.pgc ..\bin\wEdax-x86-sse.pgd
@@ -156,11 +163,22 @@ vc-pgo-x86:
 	if not exist ..\bin mkdir ..\bin
 	cl $(VC_FLAGS) /GL /arch:IA32 all.c ws2_32.lib /Fe..\bin\wEdax-x86.exe /link /LTCG:PGI /VERSION:4.5
 	cd ..\bin && .\wEdax-x86.exe $(PGO_SOLVE) && .\wEdax-x86.exe $(PGO_PLAY)
-	-del ..\bin\book.pgo ..\bin\book.pgo.store 2>nul
+#	cd ..\bin && .\wEdax-x86.exe $(PGO_BOOK)
+	-del ..\bin\*.pgo ..\bin\*.pgo.*
 	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-x86.exe /LTCG:PGO /PGD:..\bin\wEdax-x86.pgd /VERSION:4.5
 	cmd /c .\pgo-record.cmd ..\bin\wEdax-x86.exe "$(PGO_EVAL)"
 	del ..\bin\wEdax-x86*.pgc ..\bin\wEdax-x86.pgd
 #	copy /Y ..\config.ini ..\bin\config.ini
+vc-pgo-a64:
+# from a native ARM64 prompt (vcvarsall arm64) on a machine with an ARM64 processor
+	if not exist ..\bin mkdir ..\bin
+	cl $(VC_FLAGS) /GL /D HAS_CPU_64 all.c ws2_32.lib /Fe..\bin\wEdax-arm64.exe /link /LTCG:PGI /VERSION:4.5
+	cd ..\bin && .\wEdax-arm64.exe $(PGO_SOLVE) && .\wEdax-arm64.exe $(PGO_PLAY)
+#	cd ..\bin && .\wEdax-arm64.exe $(PGO_BOOK)
+	-del ..\bin\*.pgo ..\bin\*.pgo.*
+	link /nologo all.obj ws2_32.lib /out:..\bin\wEdax-arm64.exe /LTCG:PGO /PGD:..\bin\wEdax-arm64.pgd /VERSION:4.5
+	cmd /c .\pgo-record.cmd ..\bin\wEdax-arm64.exe "$(PGO_EVAL)"
+	del ..\bin\wEdax-arm64*.pgc ..\bin\wEdax-arm64.pgd
 
 vc-pgo-x64-k10:
 	set VCPROFILE_PATH=..\src
