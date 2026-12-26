@@ -2270,22 +2270,25 @@ static void* negamax_worker(void *v)
 	const int n_walks = walk ? NEGAMAX_WALKS : 1; // (no memory: a single walk)
 	const unsigned char done = w->book->epoch | POSITION_DONE;
 	unsigned int id = (unsigned int) w->id;
-	int i, spin = 0, n_barren = 0;
+	int i, spin = 0, n_barren = 0; // (walks one after the other that claimed no position)
 
 	if (walk == NULL) walk = &one;
 	for (i = 0; i < n_walks; ++i, id += MAX_THREADS) negamax_walk_start(walk + i, w->root, id);
 	while (atomic_load_uchar(&w->root->state) != done) {
-		bool waits = true;
+		bool waits = true, works = false; // (works: a walk that claimed a position goes on)
 		for (i = 0; i < n_walks; ++i) {
 			if (walk[i].depth == 0) {
 				n_barren = walk[i].claimed ? 0 : n_barren + 1;
 				negamax_walk_start(walk + i, w->root, id);
 				id += MAX_THREADS;
-			} else if (negamax_walk_step(walk + i, w->book, &w->changed)) waits = false;
+			} else if (negamax_walk_step(walk + i, w->book, &w->changed)) {
+				waits = false;
+				works = works || walk[i].claimed;
+			}
 		}
 		// every walk waits for a position that another thread computes, or there is hardly anything left to claim: that thread
 		// may need this processor
-		if (waits || n_barren >= NEGAMAX_WALKS) spin_wait(&spin);
+		if (waits || (!works && n_barren >= NEGAMAX_WALKS)) spin_wait(&spin);
 	}
 	if (walk != &one) free(walk);
 	return NULL;
