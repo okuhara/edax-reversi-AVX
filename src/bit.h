@@ -430,6 +430,9 @@ typedef union {
   #ifdef hasSSE2
 	__m128i	v2[2];
   #endif
+  #ifdef __ARM_NEON
+	uint64x2_t	v2[2];
+  #endif
   #ifdef USE_MSVC_X86
 	__m64	v1[4];
   #endif

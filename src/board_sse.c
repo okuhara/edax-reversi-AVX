@@ -855,15 +855,15 @@ void get_full_lines(V4DI *full, const unsigned long long disc)
     #else // Kogge-Stone
 	const __m256i mcpyswap = _mm256_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 7, 6, 5, 4, 3, 2, 1, 0, 7, 6, 5, 4, 3, 2, 1, 0);
 	const __m128i mbswapll = _mm_set_epi8(8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7);
-	static const V4DI shiftlr[] = {{{ 9, 7, 7, 9 }}, {{ 18, 14, 14, 18 }}, {{ 36, 28, 28, 36 }}};
+	static const V4DI shiftlr = {{ 9, 7, 7, 9 }};
 	static const V4DI e790 = {{ 0xff80808080808080, 0xff01010101010101, 0xff01010101010101, 0xff80808080808080 }};
 	static const V4DI e791 = {{ 0xffffc0c0c0c0c0c0, 0xffff030303030303, 0xffff030303030303, 0xffffc0c0c0c0c0c0 }};
 	static const V4DI e792 = {{ 0xfffffffff0f0f0f0, 0xffffffff0f0f0f0f, 0xffffffff0f0f0f0f, 0xfffffffff0f0f0f0 }};
 
 	v4_disc = _mm256_shuffle_epi8(_mm256_set1_epi64x(disc), mcpyswap);	// disc, disc, rdisc, rdisc
-	l8 = _mm256_castsi256_si128(v4_disc);                 	lr79 = _mm256_and_si256(v4_disc, _mm256_or_si256(e790.v4, _mm256_srlv_epi64(v4_disc, shiftlr[0].v4)));
-	l1 = _mm_cmpeq_epi8(l8, _mm_set1_epi8(-1));           	lr79 = _mm256_and_si256(lr79, _mm256_or_si256(e791.v4, _mm256_srlv_epi64(lr79, shiftlr[1].v4)));
-	l8 = _mm_and_si128(l8, _mm_srli_si128(l8, 1));        	lr79 = _mm256_and_si256(lr79, _mm256_or_si256(e792.v4, _mm256_srlv_epi64(lr79, shiftlr[2].v4)));
+	l8 = _mm256_castsi256_si128(v4_disc);                 	lr79 = _mm256_and_si256(v4_disc, _mm256_or_si256(e790.v4, _mm256_srlv_epi64(v4_disc, shiftlr.v4)));
+	l1 = _mm_cmpeq_epi8(l8, _mm_set1_epi8(-1));           	lr79 = _mm256_and_si256(lr79, _mm256_or_si256(e791.v4, _mm256_srlv_epi64(lr79, _mm256_slli_epi64(shiftlr.v4, 1))));
+	l8 = _mm_and_si128(l8, _mm_srli_si128(l8, 1));        	lr79 = _mm256_and_si256(lr79, _mm256_or_si256(e792.v4, _mm256_srlv_epi64(lr79, _mm256_slli_epi64(shiftlr.v4, 2))));
 	l8 = _mm_and_si128(l8, _mm_shufflelo_epi16(l8, 0x39));	l79 = _mm_shuffle_epi8(_mm256_extracti128_si256(lr79, 1), mbswapll);
 	l8 = _mm_and_si128(l8, _mm_shufflelo_epi16(l8, 0x4e));	l79 = _mm_and_si128(l79, _mm256_castsi256_si128(lr79));
     #endif
@@ -873,26 +873,25 @@ void get_full_lines(V4DI *full, const unsigned long long disc)
 }
 
   #elif defined(__ARM_NEON)
-
 void get_full_lines(V4DI *full, const unsigned long long disc)
 {
 	unsigned long long l8;
 	uint8x8_t l01;
 	uint64x2_t l79, r79;
-	const uint64x2_t e790 = vdupq_n_u64(0x007f7f7f7f7f7f7f);
-	const uint64x2_t e791 = vdupq_n_u64(0xfefefefefefefe00);
-	const uint64x2_t e792 = vdupq_n_u64(0x00003f3f3f3f3f3f);
-	const uint64x2_t e793 = vdupq_n_u64(0x0f0f0f0ff0f0f0f0);
+	const uint64x2_t el790 = { 0x01010101010101ff, 0x80808080808080ff }, er790 = { 0xff80808080808080, 0xff01010101010101 };
+	const uint64x2_t el791 = { 0x030303030303ffff, 0xc0c0c0c0c0c0ffff }, er791 = { 0xffffc0c0c0c0c0c0, 0xffff030303030303 };
+	const uint64x2_t el792 = { 0x0f0f0f0fffffffff, 0xf0f0f0f0ffffffff }, er792 = { 0xfffffffff0f0f0f0, 0xffffffff0f0f0f0f };
+	const int64x2_t sl79 = { 9, 7 }, sr79 = { -9, -7 };
 
-	l01 = vcreate_u8(disc);             	l79 = r79 = vreinterpretq_u64_u8(vcombine_u8(l01, vrev64_u8(l01)));
-	l01 = vceq_u8(l01, vdup_n_u8(0xff));	l79 = vandq_u64(l79, vornq_u64(vshrq_n_u64(l79, 9), e790));
+	l01 = vcreate_u8(disc);             	l79 = r79 = vdupq_lane_u64(vreinterpret_u64_u8(l01), 0);
+	l01 = vceq_u8(l01, vdup_n_u8(0xff));	l79 = vandq_u64(l79, vorrq_u64(vshlq_u64(l79, sl79), el790));
 	full->ull[0] = vget_lane_u64(vreinterpret_u64_u8(l01), 0);
-	                                    	r79 = vandq_u64(r79, vornq_u64(vshlq_n_u64(r79, 9), e791));
-	l8 = disc;                          	l79 = vbicq_u64(l79, vbicq_u64(e792, vshrq_n_u64(l79, 18)));	// De Morgan
-	l8 &= (l8 >> 8) | (l8 << 56);       	r79 = vbicq_u64(r79, vshlq_n_u64(vbicq_u64(e792, r79), 18));
-	l8 &= (l8 >> 16) | (l8 << 48);      	l79 = vandq_u64(vandq_u64(l79, r79), vorrq_u64(e793, vsliq_n_u64(vshrq_n_u64(l79, 36), r79, 36)));
-	l8 &= (l8 >> 32) | (l8 << 32);      	full->ull[2] = vgetq_lane_u64(l79, 0);
-	full->ull[1] = l8;                  	full->ull[3] = vertical_mirror(vgetq_lane_u64(l79, 1));
+	                                    	r79 = vandq_u64(r79, vorrq_u64(vshlq_u64(r79, sr79), er790));
+	l8 = disc;                          	l79 = vandq_u64(l79, vorrq_u64(vshlq_u64(l79, vshlq_n_u64(sl79, 1)), el791));
+	l8 &= (l8 >> 8) | (l8 << 56);       	r79 = vandq_u64(r79, vorrq_u64(vshlq_u64(r79, vshlq_n_u64(sr79, 1)), er791));
+	l8 &= (l8 >> 16) | (l8 << 48);      	l79 = vandq_u64(l79, vorrq_u64(vshlq_u64(l79, vshlq_n_u64(sl79, 2)), el792));
+	l8 &= (l8 >> 32) | (l8 << 32);      	r79 = vandq_u64(r79, vorrq_u64(vshlq_u64(r79, vshlq_n_u64(sr79, 2)), er792));
+	full->ull[1] = l8;                  	full->v2[1] = vandq_u64(l79, r79);
 }
 
   #else	// 1 CPU, 3 SSE
