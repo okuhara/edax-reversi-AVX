@@ -133,6 +133,10 @@ typedef struct GGSEvent {
 	long long time;             /**< time of the last reception */
 	Thread thread;              /**< thread */
 	Lock lock;                  /**< lock */
+	const char *me;             /**< Edax's name on GGS */
+	const char *playing_id;     /**< match id of our latest match */
+	Play *thinking;             /**< the game of our search under way (NULL: none), stopped when our next match begins */
+	bool next_match;            /**< it was stopped so */
 } GGSEvent;
 
 /* GGSClient structure */
@@ -876,6 +880,32 @@ static bool ggs_socket_interrupted(void)
 }
 
 /**
+ * @brief Is another match of ours told in what has been received and not read yet ? (event locked)
+ *
+ * While Edax thinks, nobody reads the messages: when a match ends meanwhile (time, resignation) and the next one begins, the search of the
+ * old match went on to the end of its time (on the clock of the new one), and its move was sent.
+ */
+static bool ggs_next_match_told(const GGSEvent *event)
+{
+	char word[WORD_SIZE];
+
+	for (const char *s = event->buffer; *s; ) {
+		const char *const end = strpbrk(s, "\r\n");
+		if (end == NULL) return false; // (this line is still coming)
+		if (strncmp(s, "/os: + match ", 13) == 0) {
+			const char *line = parse_word(s + 13, word, WORD_SIZE);
+			if (strcmp(word, event->playing_id) != 0) while (line < end) {
+				line = parse_word(line, word, WORD_SIZE);
+				if (strcmp(word, event->me) == 0) return true;
+				if (*word == '\0') break;
+			}
+		}
+		s = end + 1;
+	}
+	return false;
+}
+
+/**
  * @brief ggs_event_loop
  *
  * GGS event loop. Read all inputs from GGS within a thread.
@@ -904,6 +934,10 @@ static void* ggs_event_loop(void *v)
 				event->buffer[l + r] = '\0';
 				*buffer = '\0';
 				event->time = real_clock();
+				if (event->thinking && !event->next_match && ggs_next_match_told(event)) {
+					event->next_match = true;
+					search_stop_all(&event->thinking->search, STOP_ON_DEMAND);
+				}
 			unlock(&event->lock);
 		} else if (r == 0 || !ggs_socket_interrupted()) { // the connection is closed (or broken)
 			lock(&event->lock);
@@ -1231,6 +1265,8 @@ static void ui_login(UI *ui)
 	memset(client, 0, sizeof (GGSClient));
 	client->me = options.ggs_login;
 	client->playing_id[0] = '\0';
+	client->event.me = client->me;
+	client->event.playing_id = client->playing_id;
 	client->send_failed = false;
 	client->loop.cmd = NULL;
 	client->loop.i = 0;
@@ -1280,7 +1316,7 @@ static void ui_ggs_play(UI *ui, int turn) {
 	char move[4], line[32];
 	static const char *search_state_array[6] = {"running", "interrupted", "stop pondering", "out of time", "stopped on user demand", "completed"};
 	char search_state[32];
-	bool same_game;
+	bool same_game, too_late, next_match;
 	int left_before;
 
 	if (ui->is_same_play) {
@@ -1326,7 +1362,20 @@ static void ui_ggs_play(UI *ui, int turn) {
 	play_adjust_time(play, remaining_time, extra_time);
 
 	ggs_printf("<ggs: go thinking>\n");
-	play_go(play, false);
+	lock(&ui->ggs->event.lock);
+	ui->ggs->event.next_match = ggs_next_match_told(&ui->ggs->event);
+	ui->ggs->event.thinking = play;
+	too_late = ui->ggs->event.next_match;
+	unlock(&ui->ggs->event.lock);
+	if (!too_late) play_go(play, false);
+	lock(&ui->ggs->event.lock);
+	ui->ggs->event.thinking = NULL;
+	next_match = ui->ggs->event.next_match;
+	unlock(&ui->ggs->event.lock);
+	if (next_match) {
+		printf("[our next match has begun: no move is sent in game %s]\n", ui->ggs->board.id);
+		return;
+	}
 
 	real_time += time_clock();
 	snprintf(ui->ggs->own_clock[turn].game, sizeof ui->ggs->own_clock[turn].game, "%s", ui->ggs->board.id);
