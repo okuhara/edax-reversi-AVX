@@ -77,7 +77,6 @@ static void obf_write(OBF *obf, FILE *f)
 	}
 	if (obf->comments) fprintf(f, " %% %s", obf->comments); // (to f: up to v4.5.5-nikque.15 to the standard output)
 	putc('\n', f);
-	fflush(f);
 }
 
 /**
@@ -197,7 +196,7 @@ static int obf_read(OBF *obf, FILE *f)
 				if (*string == ':') ++string;
 				else {
 					warn("missing score in %s (%d) %s %s\n", line, move.x, next, string);
-					printf("read>"); obf_write(obf, stdout);
+					printf("read>"); obf_write(obf, stdout); fflush(stdout);
 					parse_ok = OBF_PARSE_SKIP;
 					break;
 				}
@@ -430,11 +429,11 @@ bool obf_test(Search *search, const char *obf_file, const char *wrong_file)
 				if (obf.move[i].score < obf.best_score) ++n_bad_move;
 				if (obf.move[i].score != search->result->score) ++n_bad_score;
 				move_error += abs(obf.best_score - obf.move[i].score);
-				if (w && (obf.move[i].score < obf.best_score || obf.move[i].score != search->result->score)) obf_write(&obf, w);
+				if (w && (obf.move[i].score < obf.best_score || obf.move[i].score != search->result->score)) { obf_write(&obf, w); fflush(w); }
 			} else if (obf.best_score > -SCORE_INF) {
 				if (obf.n_moves > 0) ++n_bad_move;
 				if (search->result->score != obf.best_score) ++n_bad_score;
-				if (w && (obf.n_moves > 0 || search->result->score != obf.best_score)) obf_write(&obf, w);
+				if (w && (obf.n_moves > 0 || search->result->score != obf.best_score)) { obf_write(&obf, w); fflush(w); }
 			}
 			// the summary is printed when the positions have a score (up to v4.5.5-nikque.15 when one had none)
 			if (obf.best_score > -SCORE_INF) {
@@ -522,6 +521,7 @@ void script_to_obf(Search *search, const char *script_file, const char *obf_file
 			obf_build(search, &obf, ++n);
 		}
 		obf_write(&obf, o);
+		fflush(o); // (a long work: the positions done can be read)
 		obf_free(&obf);
 	}
 

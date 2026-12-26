@@ -251,7 +251,22 @@ char* string_read_line(FILE *f)
 	line = (char*) malloc(n);
 	if (line == NULL) fatal_error("Allocation error\n");
 
-	while ((c = getc(f)) != EOF && c != '\n') {
+	// (the lock of the file is taken once, not for each character)
+#if defined(_MSC_VER)
+	#define LINE_LOCK _lock_file
+	#define LINE_GETC _getc_nolock
+	#define LINE_UNLOCK _unlock_file
+#elif defined(__unix__) || defined(__APPLE__)
+	#define LINE_LOCK flockfile
+	#define LINE_GETC getc_unlocked
+	#define LINE_UNLOCK funlockfile
+#else
+	#define LINE_LOCK(f) (void) 0
+	#define LINE_GETC getc
+	#define LINE_UNLOCK(f) (void) 0
+#endif
+	LINE_LOCK(f);
+	while ((c = LINE_GETC(f)) != EOF && c != '\n') {
 		line[i++] = (char) c;
 		if (i == n) {
 			n *= 2;
@@ -259,6 +274,7 @@ char* string_read_line(FILE *f)
 			if (line == NULL) fatal_error("Allocation error\n");
 		}
 	}
+	LINE_UNLOCK(f);
 	line[i] = '\0';
 
 	if (i == 0 && c == EOF) {
@@ -267,6 +283,87 @@ char* string_read_line(FILE *f)
 	}
 
 	return line;
+}
+
+/**
+ * @brief Read characters from a text file opened as a binary one ("rb"): the same as fread from the file opened as a text ("r"), faster.
+ *
+ * With Windows, an end of line is a carriage return and a line feed in the file, and only a line feed here; a character 26 ends the file.
+ *
+ * @param to Where to put them.
+ * @param n Number of characters.
+ * @param f File.
+ * @return the number of characters read: fewer than n at the end of the file (or if it cannot be read: see ferror).
+ */
+size_t text_read(char *to, const size_t n, FILE *f)
+{
+#ifdef _WIN32
+	size_t done = 0, got;
+
+	while (done < n && (got = fread(to + done, 1, n - done, f)) > 0) {
+		char *p = to + done, *end = p + got, *out, *last, tail = '\0';
+
+		if (end[-1] == '\r') { // (is it the start of an end of line ?)
+			const int c = getc(f);
+			tail = c == '\n' ? '\n' : '\r';
+			if (c != '\n' && c != EOF) ungetc(c, f);
+			--end;
+		}
+		last = (char*) memchr(p, 26, end - p);
+		if (last) {
+			fseek(f, 0, SEEK_END);
+			end = last;
+			tail = '\0';
+		}
+		out = p = (char*) memchr(p, '\r', end - p);
+		if (p == NULL) out = end;
+		else while (p < end) { // (p: a carriage return)
+			char *next;
+
+			if (!(p + 1 < end && p[1] == '\n')) *out++ = '\r';
+			++p;
+			next = (char*) memchr(p, '\r', end - p);
+			if (next == NULL) next = end;
+			memmove(out, p, next - p);
+			out += next - p;
+			p = next;
+		}
+		if (tail) *out++ = tail;
+		done = out - to;
+	}
+	return done;
+#else
+	return fread(to, 1, n, f);
+#endif
+}
+
+/**
+ * @brief Give a text the ends of line of the system, as they are in a file opened as a text ("w"): the text is then written to a file opened as a binary one.
+ *
+ * @param text Text (with room for a character more for each line).
+ * @param n Number of characters.
+ * @return the number of characters.
+ */
+size_t text_set_ends(char *text, const size_t n)
+{
+#ifdef _WIN32
+	size_t lines = 0;
+	const char *p, *const end = text + n;
+	char *to;
+
+	for (p = text; (p = (const char*) memchr(p, '\n', end - p)) != NULL; ++p) ++lines;
+	to = text + n + lines;
+	p = end;
+	while (to > p) { // from the end
+		const char c = *--p;
+		*--to = c;
+		if (c == '\n') *--to = '\r';
+	}
+	return n + lines;
+#else
+	(void) text;
+	return n;
+#endif
 }
 
 /**

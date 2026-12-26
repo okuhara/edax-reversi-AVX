@@ -47,6 +47,7 @@ typedef struct WthorBase {
 	int n_players;             /** tournament players */
 	WthorGame *game;           /** games */
 	int n_games;               /** n_games */
+	struct WthorNames *names;  /** the first player with each name (made by wthor_player_get) */
 } WthorBase;
 
 /**

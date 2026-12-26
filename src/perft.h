@@ -24,14 +24,8 @@ void estimate_games(const struct Board*, const long long, const bool, const int)
 void seek_highest_mobility(const struct Board*, const unsigned long long);
 bool seek_position(const struct Board*, const struct Board*, struct Line*);
 
-/** HashTable of positions */
-typedef struct PositionHash {
-	struct PosArray *array;
-	int size;
-	int mask;
-} PositionHash;
-void positionhash_init(PositionHash*, int);
-void positionhash_delete(PositionHash*);
-bool positionhash_append(PositionHash*, const struct Board*);
+/** the unique positions, whatever their symmetry (see key_set.h) */
+struct KeySetBuffer;
+void position_set_add(struct KeySetBuffer*, const struct Board*);
 
 #endif /* EDAX_PERFT_H */

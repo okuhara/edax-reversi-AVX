@@ -13,6 +13,9 @@
 #include "board.h"
 #include "move.h"
 #include "util.h"
+#include "perft.h"
+#include "key_set.h"
+#include "run.h"
 
 #include <math.h>
 
@@ -121,6 +124,100 @@ static void count_game(const Board *board, const int depth, const bool count_pas
 	game_statistics_cumulate(global_stats, &stats);
 }
 
+/** Boards after a move, at most */
+enum { MAX_NEXT = 64 };
+
+/**
+ * @brief The boards after a move (or after the pass that is forced), with the moves of a board of 8 x 8 or 6 x 6 squares.
+ * @param board Board.
+ * @param size 8 or 6.
+ * @param next Boards (out).
+ * @param passed Set to true if the board after a pass is given: it has as many discs as the one before.
+ * @return the number of boards.
+ */
+static int board_get_nexts(const Board *board, const int size, Board next[MAX_NEXT], bool *passed)
+{
+	unsigned long long moves = size == 6 ? get_moves_6x6(board->player, board->opponent) : board_get_moves(board);
+	int x, n = 0;
+
+	*passed = false;
+	if (moves) {
+		foreach_bit (x, moves) board_next(board, x, next + n++);
+		return n;
+	}
+	board_next(board, PASS, next);
+	*passed = size == 6 ? can_move_6x6(next->player, next->opponent) : can_move(next->player, next->opponent);
+	return *passed;
+}
+
+/** What the threads that count games share. */
+typedef struct CountShared {
+	Board *board;                /**< the boards after some plies (as many times as there are ways to them) */
+	int n, left;                 /**< their number; plies left from them */
+	volatile int next;
+	void (*count)(void*, const Board*, const int, const int, const bool, GameStatistics*);
+	void *data;
+	GameStatistics part[MAX_THREADS];
+	bool count_pass;
+} CountShared;
+
+static void count_shared_run(void *v, const int t)
+{
+	CountShared *c = (CountShared*) v;
+	GameStatistics s = GAME_STATISTICS_INIT; // (on the stack of the thread)
+	int i;
+	while ((i = atomic_add_int(&c->next, 1)) < c->n) c->count(c->data, c->board + i, c->left, t, c->count_pass, &s);
+	c->part[t] = s;
+}
+
+/**
+ * @brief Share the count of the games between threads: the boards after some plies, each one counted from there by
+ * count(data, board, plies left, thread, statistics).
+ *
+ * @return false if there are too few plies, one thread only, or no memory: nothing is counted.
+ */
+static bool count_games_shared(const Board *board, const int depth, const int size, const bool count_pass, GameStatistics *stats,
+	void (*count)(void*, const Board*, const int, const int, const bool, GameStatistics*), void *data)
+{
+	enum { ENOUGH = 512, LEFT = 5 };	// (plies left at least: less is done sooner than threads start)
+	const int n_threads = MIN(options.n_task, MAX_THREADS);
+	CountShared *c;
+	Board *next;
+	bool passed;
+	int i, n;
+
+	if (n_threads <= 1 || depth <= LEFT) return false;
+	c = (CountShared*) malloc(sizeof *c);
+	if (c == NULL) return false;
+	c->board = (Board*) malloc(sizeof *c->board);
+	if (c->board == NULL) { free(c); return false; }
+	c->board[0] = *board;
+	c->n = 1;
+	c->count_pass = count_pass;
+	for (c->left = depth; c->left > LEFT && c->n && c->n < ENOUGH; --c->left) {
+		next = (Board*) malloc((size_t) c->n * MAX_NEXT * sizeof *next);
+		if (next == NULL) { free(c->board); free(c); return false; }
+		for (i = n = 0; i < c->n; ++i) n += board_get_nexts(c->board + i, size, next + n, &passed);
+		free(c->board);
+		c->board = next;
+		c->n = n;
+	}
+	c->next = 0;
+	c->count = count;
+	c->data = data;
+	run_each(n_threads, n_threads, count_shared_run, c);
+	for (i = 0; i < n_threads; ++i) game_statistics_cumulate(stats, c->part + i);
+	free(c->board);
+	free(c);
+	return true;
+}
+
+static void count_game_part(void *data, const Board *board, const int left, const int t, const bool count_pass, GameStatistics *stats)
+{
+	(void) data; (void) t;
+	count_game(board, left, count_pass, stats);
+}
+
 /**
  * @brief Move generator performance test
  *
@@ -147,7 +244,7 @@ void count_games(const Board *init_board, const int depth, const bool count_pass
 	for (i = 1; i <= depth; ++i) {
 		stats = GAME_STATISTICS_INIT;
 		t = -cpu_clock();
-		count_game(&board, i, count_pass, &stats);
+		if (!count_games_shared(&board, i, 8, count_pass, &stats, count_game_part, NULL)) count_game(&board, i, count_pass, &stats);
 		if (is_initial_board) {
 			if (i == 1) {
 				board_next(init_board, F5, &board);
@@ -470,7 +567,25 @@ typedef struct {
 	int mask;          /**< mask */
 	unsigned long long n_tries; /**< n_tries */
 	unsigned long long n_hits;  /**< n_tries */
+	ShortLock *lock;            /**< for each 256 entries (NULL: one thread) */
 } GameHashTable;
+
+/** @brief Lock the entries of a position, when several threads count. */
+static inline void gamehash_lock(const GameHashTable *hash, const int i)
+{
+	if (hash->lock) {
+		short_lock(hash->lock + (i >> 8));
+		if ((i + 3) >> 8 != i >> 8) short_lock(hash->lock + ((i + 3) >> 8));
+	}
+}
+
+static inline void gamehash_unlock(const GameHashTable *hash, const int i)
+{
+	if (hash->lock) {
+		if ((i + 3) >> 8 != i >> 8) short_unlock(hash->lock + ((i + 3) >> 8));
+		short_unlock(hash->lock + (i >> 8));
+	}
+}
 
 /**
  * @brief Hash table initialisation
@@ -488,6 +603,7 @@ static void gamehash_init(GameHashTable *hash, int bitsize)
 	if (hash->array == NULL) fatal_error("Cannot allocate perft hashtable.\n");
 	for (i = 0; i < hash->size; ++i) hash->array[i] = GAME_HASH_INIT;
 	hash->n_tries = hash->n_hits = 0;
+	hash->lock = NULL;
 }
 
 /**
@@ -512,17 +628,18 @@ static void gamehash_store(GameHashTable *hash, const Board *b, const int depth,
 {
 	Board u;
 	GameHash *i, *j;
+	int k;
 
 	if (depth > 2) {
 		board_unique(b, &u);
-		i = j = hash->array + (board_get_hash_code(&u) & hash->mask);
-		++j; if (i->stats.n_moves > j->stats.n_moves) i = j;
-		++j; if (i->stats.n_moves > j->stats.n_moves) i = j;
-		++j; if (i->stats.n_moves > j->stats.n_moves) i = j;
+		k = (int) (board_get_hash_code(&u) & hash->mask);
+		gamehash_lock(hash, k);
+		i = j = hash->array + k;
 
 		i->board = u;
 		i->stats = *stats;
 		i->depth = depth;
+		gamehash_unlock(hash, k);
 	}
 }
 
@@ -539,23 +656,28 @@ static bool gamehash_fail(GameHashTable *hash, const Board *b, const int depth, 
 {
 	Board u;
 	GameHash *i, *j;
+	bool fail = true;
+	int k;
 
 	if (depth > 2) {
 		board_unique(b, &u);
-		j = hash->array + (board_get_hash_code(&u) & hash->mask);
+		k = (int) (board_get_hash_code(&u) & hash->mask);
+		gamehash_lock(hash, k);
+		j = hash->array + k;
 		++hash->n_tries;
 
 		for (i = j; i < j + 4; ++i) {
 			if (depth == i->depth && i->board.player == u.player && i->board.opponent == u.opponent) {
 				*stats = i->stats;
 				++hash->n_hits;
-				return false;
+				fail = false;
+				break;
 			}
 		}
-
+		gamehash_unlock(hash, k);
 	}
 
-	return true;
+	return fail;
 }
 
 
@@ -663,6 +785,20 @@ static void quick_count_game(GameHashTable *hash, const Board *board, const int 
 	game_statistics_cumulate(global_stats, &stats);
 }
 
+/** What the threads that count games with a hash table share: the same table, and the numbers of tries and hits of each thread. */
+typedef struct QuickCount {
+	GameHashTable view[MAX_THREADS];
+	int size;
+	bool count_pass;
+} QuickCount;
+
+static void quick_count_part(void *data, const Board *board, const int left, const int t, const bool count_pass, GameStatistics *stats)
+{
+	QuickCount *q = (QuickCount*) data;
+	if (q->size == 6) quick_count_game_6x6(q->view + t, board, left, count_pass, stats);
+	else quick_count_game(q->view + t, board, left, count_pass, stats);
+}
+
 /**
  * @brief Count games.
  *
@@ -683,12 +819,24 @@ void quick_count_games(const Board *board, const int depth, const bool count_pas
 	printf("\n%5s           moves        passes          wins         draws        losses    mobility        time   speed\n", ply_string(count_pass));
 	puts("------------------------------------------------------------------------------------------------------------------");
 	n = 1;
+	t = 0;
 	for (i = 1; i <= depth; ++i) {
 		gamehash_init(&hash, options.hash_table_size);
+		t -= cpu_clock();
 		stats = GAME_STATISTICS_INIT;
-		t = -cpu_clock();
-		if (size == 6) quick_count_game_6x6(&hash, board, i, count_pass, &stats);
-		else quick_count_game(&hash, board, i, count_pass, &stats);
+		{
+			QuickCount q;
+			const int n_locks = (hash.size >> 8) + 1;
+			ShortLock *lock = options.n_task > 1 ? (ShortLock*) calloc(n_locks, sizeof *lock) : NULL;
+			int k;
+
+			q.size = size;
+			q.count_pass = count_pass;
+			for (k = 0; k < MAX_THREADS; ++k) { q.view[k] = hash; q.view[k].lock = lock; }
+			if (lock == NULL || !count_games_shared(board, i, size, count_pass, &stats, quick_count_part, &q)) quick_count_part(&q, board, i, 0, count_pass, &stats);
+			for (k = 0; k < MAX_THREADS; ++k) { hash.n_tries += q.view[k].n_tries; hash.n_hits += q.view[k].n_hits; }
+			free((void*) lock);
+		}
 		t += cpu_clock();
 		printf("  %2d, %15llu, %12llu, %12llu, %12llu, %12llu, ", ply_value(i, count_pass, 0), stats.n_moves + stats.n_passes, stats.n_passes, stats.n_wins, stats.n_draws, stats.n_losses);
 		printf("  %2d - %2d, ", stats.min_mobility, stats.max_mobility);
@@ -703,268 +851,96 @@ void quick_count_games(const Board *board, const int depth, const bool count_pas
 	puts("------------------------------------------------------------------------------------------------------------------");
 }
 
-
-/**
- * Compact board 13 bytes
- */
-#pragma pack(1)
-typedef struct CBoard {
-	unsigned char x[13];
-} CBoard;
-#pragma pack()
-
-static void compact_board(const Board *b, CBoard *c) {
-	int i, n, m, x;
-
-	i = n = m = 0;
-	for (x = A1; x <= H8; ++x) {
-		n = 3 * n + board_get_square_color(b, x);
-		if (++m == 5) {
-			c->x[i++] = n;
-			n = m = 0;
-		}
-	}
-	c->x[i] = n;
-}
-
-
-/**
- * Array of position.
- */
-typedef struct PosArray {
-	CBoard *item; /**< dynamic array */
-	int n;       /**< number of items in the array */
-	int size;    /**< capacity of the array */
-} PosArray;
-
-/**
- * @brief array initialisation.
- * @param array Array of positions.
- */
-static void positionarray_init(PosArray *array)
-{
-	array->item = NULL;
-	array->n = array->size = 0;
-}
-
-/**
- * @brief array suppression.
- * @param array Array of positions.
- */
-static void positionarray_delete(PosArray *array)
-{
-	free(array->item);
-}
-
-/**
- * @brief Append a position.
- * @param array Array of positions.
- * @param b Position.
- * @return true if a position is added to the array, false if it is already present.
- */
-static bool positionarray_append(PosArray *array, const CBoard *b)
-{
-	int i;
-	for (i = 0; i < array->n; ++i) {
-		if (memcmp(array->item + i, b, 13) == 0) return false;
-	}
-
-	if (array->size < array->n + 1) {
-		array->item = (CBoard*) realloc(array->item, (array->size = (array->size + 1)) * sizeof (CBoard));
-		if (array->item == NULL) fatal_error("Cannot re-allocate board array.\n");
-	}
-	array->item[array->n++] = *b;
-	return true;
-}
-
-/**
- * HashTable of shapes
- */
-typedef struct {
-	Board *array;
-	int size;
-	int mask;
-} BoardCache;
-
-/**
- * @brief Initialisation of the hash table.
- * @param hash Hash table.
- * @param bitsize Hash table size (as log2(size)).
- */
-static void boardcache_init(BoardCache *hash, int bitsize)
-{
-	int i;
-
-	hash->size = (1 << bitsize) + 3;
-	hash->mask = (1 << bitsize) - 1;
-	hash->array = (Board *) malloc(hash->size * sizeof (Board));
-	if (hash->array == NULL) fatal_error("Cannot re-allocate board array.\n");
-	for (i = 0; i < hash->size; ++i) hash->array[i].player = hash->array[i].opponent = -1ULL;
-}
-
-/**
- * @brief Free the hash table.
- * @param hash Hash table.
- */
-static void boardcache_delete(BoardCache *hash)
-{
-	free(hash->array);
-}
-
-/**
- * @brief Append a unique board to the hash table.
- * @param hash Hash table.
- * @param b Position.
- */
-static bool boardcache_undone(BoardCache *hash, const Board *b)
+/** @brief Put a position in a set, whatever its symmetry. */
+void position_set_add(KeySetBuffer *set, const Board *board)
 {
 	Board u;
-	unsigned long long h;
-	int i;
 
-	board_unique(b, &u);
-	h = board_get_hash_code(&u);
-	i = (h & hash->mask);
-	if (board_equal(&u, hash->array + i)
-	 || board_equal(&u, hash->array + i + 1)
-	 || board_equal(&u, hash->array + i + 2)
-	 || board_equal(&u, hash->array + i + 3)) return false;
-
-	return true;
+	board_unique(board, &u);
+	key_set_buffer_add(set, u.player, u.opponent);
 }
 
-static void boardcache_append(BoardCache *hash, const Board *b)
+unsigned long long shape_unique(unsigned long long);
+
+/** What the threads that look for the positions after a ply more share. */
+typedef struct NextPositions {
+	const KeySet *now;         /**< the positions (as many discs in all of them) */
+	KeySet *next, *shape;      /**< the positions after a ply, and their shapes (NULL: not kept) */
+	int size;                  /**< 8 or 6 */
+	bool count_pass;
+	volatile int todo;
+} NextPositions;
+
+static void next_positions_run(void *v, const int t)
 {
-	Board u;
-	unsigned long long h;
-	int i, j, k, l;
+	NextPositions *p = (NextPositions*) v;
+	KeySetBuffer *b = (KeySetBuffer*) malloc(2 * sizeof *b);
+	Board next[MAX_NEXT];
+	bool passed;
+	unsigned int k;
+	int i, j, n;
 
-	board_unique(b, &u);
-	h = board_get_hash_code(&u);
-	i = (h & hash->mask);
-	if (board_equal(&u, hash->array + i)
-	 || board_equal(&u, hash->array + i + 1)
-	 || board_equal(&u, hash->array + i + 2)
-	 || board_equal(&u, hash->array + i + 3)) return;
-
-	l = board_count_empties(hash->array + i); j = i;
-	k = board_count_empties(hash->array + ++i); if (k > l) {l = k; j = i;}
-	k = board_count_empties(hash->array + ++i); if (k > l) {l = k; j = i;}
-	k = board_count_empties(hash->array + ++i); if (k > l) {l = k; j = i;}
-
-	hash->array[j] = u;
-}
-
-/**
- * @brief Initialisation of the hash table.
- * @param hash Hash table.
- * @param bitsize Hash table size (as log2(size)).
- */
-void positionhash_init(PositionHash *hash, int bitsize)
-{
-	int i;
-
-	hash->size = (1 << bitsize);
-	hash->mask = hash->size - 1;
-	hash->array = (PosArray*) malloc(hash->size * sizeof (PosArray));
-	if (hash->array == NULL) fatal_error("Cannot re-allocate board array.\n");
-	for (i = 0; i < hash->size; ++i) positionarray_init(hash->array + i);
-}
-
-/**
- * @brief Free the hash table.
- * @param hash Hash table.
- */
-void positionhash_delete(PositionHash *hash)
-{
-	int i;
-
-	for (i = 0; i < hash->size; ++i) positionarray_delete(hash->array + i);
-	free(hash->array);
-}
-
-/**
- * @brief Append a position to the hash table.
- * @param hash Hash table.
- * @param b Position.
- * @return true if a position is added to the hash table, false otherwsise.
- */
-bool positionhash_append(PositionHash *hash, const Board *b)
-{
-	Board u;
-	CBoard c;
-	unsigned long long h;
-
-	board_unique(b, &u);
-	compact_board(&u, &c);
-	h = board_get_hash_code(&u);
-	return positionarray_append(hash->array + (h & hash->mask), &c);
-}
-
-/**
- * @brief Recursively count positions.
- * @param hash Hash table with unique positions.
- * @param cache Hash table caching count search.
- * @param board position.
- * @param depth depth.
- */
-static unsigned long long count_position(PositionHash *hash, BoardCache *cache, const Board *board, const int depth, const bool count_pass)
-{
-	unsigned long long nodes = 0;
-	unsigned long long moves;
-	int x;
-	Board next;
-
-	if (boardcache_undone(cache, board)) {
-		if (depth == 0) return positionhash_append(hash, board);
-		moves = board_get_moves(board);
-
-		if (moves) {
-			foreach_bit (x, moves) {
-				board_next(board, x, &next);
-				nodes += count_position(hash, cache, &next, depth - 1, count_pass);
+	(void) t;
+	if (b == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	if (p->next) key_set_buffer_open(b, p->next);
+	if (p->shape) key_set_buffer_open(b + 1, p->shape);
+	while ((i = atomic_add_int(&p->todo, 1)) < KEY_SET_PARTS) {
+		const KeySetPart *part = p->now->part + i;
+		for (k = 0; k < part->size; ++k) {
+			Board board;
+			board.player = part->key[2 * (size_t) k];
+			board.opponent = part->key[2 * (size_t) k + 1];
+			if ((board.player | board.opponent) == 0) continue;
+			n = board_get_nexts(&board, p->size, next, &passed);
+			if (passed && !p->count_pass) { // (a pass is not a ply here)
+				board = next[0];
+				n = board_get_nexts(&board, p->size, next, &passed);
 			}
-		} else if (can_move(board->opponent, board->player)) {
-			board_next(board, PASS, &next);
-			nodes += count_position(hash, cache, &next, depth - count_pass, count_pass);
+			for (j = 0; j < n; ++j) {
+				if (p->next) position_set_add(b, next + j);
+				if (p->shape) key_set_buffer_add(b + 1, shape_unique(next[j].player | next[j].opponent), 0);
+			}
 		}
-		boardcache_append(cache, board);
 	}
-
-	return nodes;
+	if (p->next) key_set_buffer_close(b);
+	if (p->shape) key_set_buffer_close(b + 1);
+	free(b);
 }
 
 /**
- * @brief Recursively count positions.
- * @param hash Hash table with unique positions.
- * @param cache Hash table caching count search.
- * @param board position.
- * @param depth depth.
+ * @brief The positions after a ply more.
+ *
+ * @param now The positions.
+ * @param size 8 or 6.
+ * @param next Set to fill with the positions (NULL: they are not kept).
+ * @param shape Set to fill with their shapes (NULL: they are not kept).
  */
-static unsigned long long count_position_6x6(PositionHash *hash, BoardCache *cache, const Board *board, const int depth, const bool count_pass)
+static void positions_get_next(const KeySet *now, const int size, const bool count_pass, KeySet *next, KeySet *shape)
 {
-	unsigned long long nodes = 0;
-	unsigned long long moves;
-	int x;
-	Board next;
+	const int n_threads = key_set_count(now) < 4096 ? 1 : MIN(options.n_task, MAX_THREADS);
+	NextPositions p;
 
-	if (boardcache_undone(cache, board)) {
-		if (depth == 0) return positionhash_append(hash, board);
-		moves = get_moves_6x6(board->player, board->opponent);
+	p.now = now;
+	p.next = next;
+	p.shape = shape;
+	p.size = size;
+	p.count_pass = count_pass;
+	p.todo = 0;
+	run_each(n_threads, n_threads, next_positions_run, &p);
+}
 
-		if (moves) {
-			foreach_bit (x, moves) {
-				board_next(board, x, &next);
-				nodes += count_position_6x6(hash, cache, &next, depth - 1, count_pass);
-			}
-		} else if (can_move_6x6(board->opponent, board->player)) {
-			board_next(board, PASS, &next);
-			nodes += count_position_6x6(hash, cache, &next, depth - count_pass, count_pass);
-		}
-		boardcache_append(cache, board);
-	}
+/** @return a set with a position. */
+static KeySet* key_set_of_board(const Board *board)
+{
+	KeySet *set = key_set_new(2);
+	KeySetBuffer *b = (KeySetBuffer*) malloc(sizeof *b);
 
-	return nodes;
+	if (b == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	key_set_buffer_open(b, set);
+	position_set_add(b, board);
+	key_set_buffer_close(b);
+	free(b);
+	return set;
 }
 
 /**
@@ -978,26 +954,26 @@ void count_positions(const Board *board, const int depth, const bool count_pass,
 	int i;
 	unsigned long long n, c;
 	long long t;
-	PositionHash hash;
-	BoardCache cache;
+	KeySet *now, *next;	// the positions after i plies
 
 	board_print(board, BLACK, stdout);
 	printf("\n %5s       nodes         total            time   speed\n", ply_string(count_pass));
 	puts("----------------------------------------------------------");
 	c = 0;
+	t = 0;
+	now = key_set_of_board(board);
 	for (i = 1; i <= depth; ++i) {
-		positionhash_init(&hash, options.hash_table_size);
-		boardcache_init(&cache, options.hash_table_size);
-		t = -cpu_clock();
-		if (size == 6) c += (n = count_position_6x6(&hash, &cache, board, i, count_pass));
-		else c += (n = count_position(&hash, &cache, board, i, count_pass));
-		t += cpu_clock();
+		t -= real_clock();
+		positions_get_next(now, size, count_pass, next = key_set_new(2), NULL);
+		key_set_delete(now);
+		now = next;
+		c += (n = key_set_count(now));
+		t += real_clock();
 		printf("  %2d, %12llu, %12llu, ", ply_value(i, count_pass, 1), n, c);
 		time_print(t, true, stdout);	printf(", ");
 		print_scientific(c / (0.001 * t + 0.001), "N/s\n", stdout);
-		positionhash_delete(&hash);
-		boardcache_delete(&cache);
 	}
+	key_set_delete(now);
 	puts("----------------------------------------------------------");
 }
 
@@ -1025,178 +1001,6 @@ unsigned long long shape_unique(unsigned long long shape)
 }
 
 /**
- * Array of shape.
- */
-typedef struct {
-	unsigned long long *item; /**< dynamic array */
-	int n;       /**< number of items in the array */
-	int size;    /**< capacity of the array */
-} ShapeArray;
-
-/**
- * @brief array initialisation.
- * @param array Array of shapes.
- */
-static void shapearray_init(ShapeArray *array)
-{
-	array->item = NULL;
-	array->n = array->size = 0;
-}
-
-/**
- * @brief array suppression.
- * @param array Array of shapes.
- */
-static void shapearray_delete(ShapeArray *array)
-{
-	free(array->item);
-}
-
-/**
- * @brief Append a shape into the array.
- * @param array Array of shapes.
- * @param shape Shape.
- */
-static bool shapearray_append(ShapeArray *array, const unsigned long long shape)
-{
-	int i;
-
-	for (i = 0; i < array->n; ++i) {
-		if (array->item[i] == shape) return false;
-	}
-
-	if (array->size == array->n) {
-		array->item = (unsigned long long*) realloc(array->item, (array->size += 1) * sizeof (unsigned long long));
-		if (array->item == NULL) fatal_error("Cannot re-allocate board array.\n");
-	}
-	array->item[array->n++] = shape;
-	return true;
-}
-
-
-/**
- * HashTable of shapes
- */
-typedef struct {
-	ShapeArray *array;
-	int size;
-	int mask;
-} ShapeHash;
-
-
-/**
- * @brief Initialisation of the hash table.
- * @param hash Hash table.
- * @param bitsize Hash table size (as log2(size)).
- */
-static void shapehash_init(ShapeHash *hash, int bitsize)
-{
-	int i;
-
-	hash->size = (1 << bitsize);
-	hash->mask = hash->size - 1;
-	hash->array = (ShapeArray *) malloc(hash->size * sizeof (ShapeArray));
-	if (hash->array == NULL) fatal_error("Cannot re-allocate board array.\n");
-	for (i = 0; i < hash->size; ++i) shapearray_init(hash->array + i);
-}
-
-/**
- * @brief Free the hash table.
- * @param hash Hash table.
- */
-static void shapehash_delete(ShapeHash *hash)
-{
-	int i;
-
-	for (i = 0; i < hash->size; ++i) shapearray_delete(hash->array + i);
-	free(hash->array);
-}
-
-/**
- * @brief Append a shape to the hash table.
- * @param hash Hash table.
- * @param b Position.
- */
-static bool shapehash_append(ShapeHash *hash, const Board *b)
-{
-	unsigned long long u;
-
-	u = shape_unique(b->player | b->opponent);
-	return shapearray_append(hash->array + (crc32c_u64(0, u) & hash->mask), u);
-}
-
-/**
- * @brief Recursively count shapes.
- * @param hash Hash table with unique shapes.
- * @param cache Hash table caching count search.
- * @param board shape.
- * @param depth depth.
- */
-static unsigned long long count_shape(ShapeHash *hash, BoardCache *cache, const Board *board, const int depth, const bool count_pass)
-{
-	unsigned long long nodes = 0;
-	unsigned long long moves;
-	int x;
-	Board next;
-
-	if (boardcache_undone(cache, board)) {
-		if (depth == 0) return shapehash_append(hash, board);
-		moves = board_get_moves(board);
-
-		if (moves) {
-			foreach_bit (x, moves) {
-				board_next(board, x, &next);
-				nodes += count_shape(hash, cache, &next, depth - 1, count_pass);
-			}
-		} else {
-			board_next(board, PASS, &next);
-			if (can_move(next.player, next.opponent)) { // (the board after the pass: up to v4.5.5-nikque.15 the board that has no move)
-				nodes += count_shape(hash, cache, &next, depth - count_pass, count_pass);
-			}
-		}
-		boardcache_append(cache, board);
-	}
-
-	return nodes;
-}
-
-/**
- * @brief Recursively count shapes.
- * @param hash Hash table with unique shapes.
- * @param cache Hash table caching count search.
- * @param board Board.
- * @param depth depth.
- */
-static unsigned long long count_shape_6x6(ShapeHash *hash, BoardCache *cache, const Board *board, const int depth, const bool count_pass)
-{
-	unsigned long long nodes = 0;
-	unsigned long long moves;
-	int x;
-	Board next;
-
-	if (boardcache_undone(cache, board)) {
-		if (depth == 0) return shapehash_append(hash, board);
-		moves = get_moves_6x6(board->player, board->opponent);
-
-		if (moves) {
-			foreach_bit (x, moves) {
-				board_next(board, x, &next);
-				nodes += count_shape_6x6(hash, cache, &next, depth - 1, count_pass);
-			}
-		} else {
-			board_next(board, PASS, &next);
-			if (can_move_6x6(next.player, next.opponent)) { // (the board after the pass: see count_shape)
-				nodes += count_shape_6x6(hash, cache, &next, depth - count_pass, count_pass);
-			}
-		}
-		boardcache_append(cache, board);
-	}
-
-	return nodes;
-}
-
-
-/**
  * @brief Count shapes.
  * @param board Board.
  * @param depth depth.
@@ -1207,26 +1011,33 @@ void count_shapes(const Board *board, const int depth, const bool count_pass, co
 	int i;
 	unsigned long long n, c;
 	long long t;
-	ShapeHash hash;
-	BoardCache cache;
+	KeySet *now, *next, *shape;	// now: the positions after i - 1 plies
 
 	board_print(board, BLACK, stdout);
 	printf("\n %5s       nodes         total            time   speed\n", ply_string(count_pass));
 	puts("----------------------------------------------------------");
 	c = 0;
+	t = 0;
+	now = key_set_of_board(board);
 	for (i = 0; i <= depth; ++i) {
-		shapehash_init(&hash, options.hash_table_size);
-		boardcache_init(&cache, options.hash_table_size);
-		t = -cpu_clock();
-		if (size == 6) c += (n = count_shape_6x6(&hash, &cache, board, i, count_pass));
-		else c += (n = count_shape(&hash, &cache, board, i, count_pass));
-		t += cpu_clock();
+		t -= real_clock();
+		if (i == 0) n = 1;
+		else { // (the positions after the last ply are not kept: only their shapes are counted)
+			next = i < depth ? key_set_new(2) : NULL;
+			shape = key_set_new(1);
+			positions_get_next(now, size, count_pass, next, shape);
+			key_set_delete(now);
+			now = next;
+			n = key_set_count(shape);
+			key_set_delete(shape);
+		}
+		c += n;
+		t += real_clock();
 		printf("  %2d, %12llu, %12llu, ", ply_value(i, count_pass, 1), n, c);
 		time_print(t, true, stdout);	printf(", ");
 		print_scientific(c / (0.001 * t + 0.001), "N/s\n", stdout);
-		shapehash_delete(&hash);
-		boardcache_delete(&cache);
 	}
+	key_set_delete(now);
 	puts("----------------------------------------------------------");
 }
 

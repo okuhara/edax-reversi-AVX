@@ -69,6 +69,8 @@ void print_scientific(double, const char*, FILE*);
 char* string_duplicate(const char*);
 long long string_to_time(const char*);
 char* string_read_line(FILE*);
+size_t text_read(char*, const size_t, FILE*);
+size_t text_set_ends(char*, const size_t);
 bool file_replace(const char*, const char*);
 bool file_same(const char*, const char*);
 char* string_copy_line(FILE*);

@@ -152,7 +152,7 @@ static inline bool link_is_bad(const Link *link)
 typedef unsigned long long LinkBlock;            /**< place of a block (0: none) */
 
 typedef struct LinkShard {
-	BookLock busy;
+	ShortLock busy;
 	LinkBlock next, end;                     /**< units of the chunk of the shard not given yet */
 	LinkBlock free_block[LINK_CLASSES];      /**< first free block of each size (0: none). A free block holds the place of the next one */
 	long long n_used;                        /**< blocks given by the shard minus blocks given back to it */
@@ -161,7 +161,7 @@ typedef struct LinkShard {
 
 static unsigned long long *link_chunk[LINK_CHUNKS];
 static unsigned int link_n_chunk = 0;            /**< (under link_chunk_busy) */
-static BookLock link_chunk_busy = 0;
+static ShortLock link_chunk_busy = 0;
 static LinkShard link_shard[LINK_SHARDS];
 
 /** @return the links of a block. */
@@ -183,7 +183,7 @@ static LinkShard* link_shard_lock(void)
 	static BOOK_PER_THREAD int self = 0;
 
 	if (self == 0) self = 1 + (atomic_add_int(&n_thread, 1) & (LINK_SHARDS - 1));
-	book_lock(&link_shard[self - 1].busy);
+	short_lock(&link_shard[self - 1].busy);
 	return link_shard + self - 1;
 }
 
@@ -222,12 +222,12 @@ static LinkBlock link_store_new(const int n)
 			unsigned long long *chunk = (unsigned long long*) malloc(LINK_CHUNK_UNITS * sizeof *chunk);
 			unsigned int k = LINK_CHUNKS;
 			if (chunk) {
-				book_lock(&link_chunk_busy);
+				short_lock(&link_chunk_busy);
 				if (link_n_chunk < LINK_CHUNKS) link_chunk[k = link_n_chunk++] = chunk;
-				book_unlock(&link_chunk_busy);
+				short_unlock(&link_chunk_busy);
 				if (k == LINK_CHUNKS) free(chunk);
 			}
-			if (k == LINK_CHUNKS) { book_unlock(&s->busy); return 0; }
+			if (k == LINK_CHUNKS) { short_unlock(&s->busy); return 0; }
 			link_shard_put_units(s, s->next, s->end);
 			s->next = ((LinkBlock) k << LINK_CHUNK_BITS) + (k == 0); // (0 is no block)
 			s->end = (LinkBlock) (k + 1) << LINK_CHUNK_BITS;
@@ -236,7 +236,7 @@ static LinkBlock link_store_new(const int n)
 		s->next += units;
 	}
 	++s->n_used;
-	book_unlock(&s->busy);
+	short_unlock(&s->busy);
 	return block;
 }
 
@@ -246,7 +246,7 @@ static void link_store_free(const LinkBlock block, const int n)
 	LinkShard *s = link_shard_lock();
 	link_shard_put(s, block, link_store_class(n));
 	--s->n_used;
-	book_unlock(&s->busy);
+	short_unlock(&s->busy);
 }
 
 /** @brief Make the block of n links the one of fewer links, in place: the units no longer used are given back. */
@@ -256,7 +256,7 @@ static void link_store_trim(const LinkBlock block, const int n, const int fewer)
 	if (kept < size) {
 		LinkShard *s = link_shard_lock();
 		link_shard_put_units(s, block + (1ULL << kept), block + (1ULL << size));
-		book_unlock(&s->busy);
+		short_unlock(&s->busy);
 	}
 }
 
@@ -266,7 +266,7 @@ static void link_store_release(void)
 	long long n_used = 0;
 	int i;
 
-	for (i = 0; i < LINK_SHARDS; ++i) book_lock(&link_shard[i].busy);
+	for (i = 0; i < LINK_SHARDS; ++i) short_lock(&link_shard[i].busy);
 	for (i = 0; i < LINK_SHARDS; ++i) n_used += link_shard[i].n_used;
 	if (n_used == 0) {
 		while (link_n_chunk > 0) { free(link_chunk[--link_n_chunk]); link_chunk[link_n_chunk] = NULL; }
@@ -276,7 +276,7 @@ static void link_store_release(void)
 			link_shard[i].n_used = 0;
 		}
 	}
-	for (i = 0; i < LINK_SHARDS; ++i) book_unlock(&link_shard[i].busy);
+	for (i = 0; i < LINK_SHARDS; ++i) short_unlock(&link_shard[i].busy);
 }
 
 /** Type of the bit-fields of a Position (one byte: GCC and Clang take an unsigned char as an extension of C99). */
@@ -360,8 +360,8 @@ typedef struct BookCounts {
 } BookCounts;
 
 /** Locks of the tables of counts (one for the same table of every book). */
-static struct { BookLock busy; char other[60]; } book_counts_busy[BOOK_COUNTS_TABLES];
-static BookLock book_counts_new = 0; /**< to make the tables of a book */
+static struct { ShortLock busy; char other[60]; } book_counts_busy[BOOK_COUNTS_TABLES];
+static ShortLock book_counts_new = 0; /**< to make the tables of a book */
 
 /** @return the table of a board, from its hash code. */
 static inline unsigned int counts_table_of(const unsigned long long code)
@@ -409,17 +409,17 @@ static void book_counts_put(Book *book, const Board *board, const unsigned int n
 	CountsEntry *e;
 
 	if (counts == NULL) { // (never the first one for a thread that reads the counts of a position in the table)
-		book_lock(&book_counts_new);
+		short_lock(&book_counts_new);
 		counts = book->counts;
 		if (counts == NULL) {
 			counts = (BookCounts*) calloc(1, sizeof *counts);
 			if (counts == NULL) fatal_error("cannot allocate the table of counts\n");
 			atomic_store_pointer((void**) &book->counts, counts);
 		}
-		book_unlock(&book_counts_new);
+		short_unlock(&book_counts_new);
 	}
 	t = counts->table + k;
-	book_lock(&book_counts_busy[k].busy);
+	short_lock(&book_counts_busy[k].busy);
 	if ((unsigned long long) (t->n + 1) * 4 > (unsigned long long) t->size * 3) { // a larger table
 		CountsTable larger;
 		unsigned int i;
@@ -436,7 +436,7 @@ static void book_counts_put(Book *book, const Board *board, const unsigned int n
 	e = counts_find(t, board, code);
 	if (counts_entry_is_free(e)) { e->board = *board; ++t->n; }
 	memcpy(e->count, n, sizeof e->count);
-	book_unlock(&book_counts_busy[k].busy);
+	short_unlock(&book_counts_busy[k].busy);
 }
 
 /**
@@ -452,7 +452,7 @@ static void book_counts_erase(Book *book, const Board *board)
 
 	if (book->counts == NULL) return;
 	t = book->counts->table + k;
-	book_lock(&book_counts_busy[k].busy);
+	short_lock(&book_counts_busy[k].busy);
 	if (t->size) {
 		CountsEntry *e = counts_find(t, board, code);
 		if (!counts_entry_is_free(e)) { // the entries after it that would no longer be found take its place
@@ -469,7 +469,7 @@ static void book_counts_erase(Book *book, const Board *board)
 			--t->n;
 		}
 	}
-	book_unlock(&book_counts_busy[k].busy);
+	short_unlock(&book_counts_busy[k].busy);
 }
 
 /**
@@ -510,11 +510,11 @@ static void position_get_counts_n(const Position *position, const Book *book, un
 		const unsigned int k = counts_table_of(code);
 		const CountsEntry *e = NULL;
 		if (book->counts == NULL) fatal_error("the game counts of a position are missing\n");
-		book_lock(&book_counts_busy[k].busy);
+		short_lock(&book_counts_busy[k].busy);
 		if (book->counts->table[k].size) e = counts_find(book->counts->table + k, &position->board, code);
 		if (e == NULL || counts_entry_is_free(e)) fatal_error("the game counts of a position are missing\n");
 		memcpy(n, e->count, sizeof e->count);
-		book_unlock(&book_counts_busy[k].busy);
+		short_unlock(&book_counts_busy[k].busy);
 	} else {
 		for (i = 0; i < 4; ++i) n[i] = position->count[i];
 	}
@@ -776,7 +776,7 @@ typedef struct BookSum {
 	const Book *book;
 	long long (*f)(Position*, const void*);
 	const void *data;
-	BookTotal sum;
+	SharedTotal sum;
 } BookSum;
 
 static void book_sum_range(void *v, const int first, const int last)
@@ -2219,7 +2219,7 @@ static void* negamax_worker(void *v)
 		}
 		// every walk waits for a position that another thread computes, or there is hardly anything left to claim: that thread
 		// may need this processor
-		if (waits || n_barren >= NEGAMAX_WALKS) book_spin_wait(&spin);
+		if (waits || n_barren >= NEGAMAX_WALKS) spin_wait(&spin);
 	}
 	if (walk != &one) free(walk);
 	return NULL;
@@ -2490,7 +2490,7 @@ static bool prune_mark_take(PruneMarkWorker *w)
 		if (s->n_busy == 0) { unlock(&s->lock); return false; }
 		atomic_store_uchar(&s->hungry, 1);
 		unlock(&s->lock);
-		book_spin_wait(&spin);
+		spin_wait(&spin);
 	}
 }
 
@@ -3360,7 +3360,7 @@ static void book_remove_at(Book *book, PositionArray *a, const int i)
 typedef struct BookRemove {
 	Book *book;
 	bool (*keep)(Position*, const Book*);
-	BookTotal n_removed, n_unused; /**< positions removed; places of the pool no longer used */
+	SharedTotal n_removed, n_unused; /**< positions removed; places of the pool no longer used */
 } BookRemove;
 
 static void book_remove_range(void *v, const int first, const int last)
@@ -5210,7 +5210,7 @@ BOOK_INLINE void book_walk_children(BookTask *task, void (*start)(BookTask*, con
 /** What the threads that look for the empty squares of the positions share. */
 typedef struct BookEmpties {
 	const Book *book;
-	BookLock busy;
+	ShortLock busy;
 	unsigned long long all;
 } BookEmpties;
 
@@ -5224,9 +5224,9 @@ static void book_empties_range(void *v, const int first, const int last)
 	for (a = e->book->array + first; a < e->book->array + last; ++a) {
 		for (p = a->positions; p < a->positions + a->n; ++p) m |= 1ULL << board_count_empties(&p->board);
 	}
-	book_lock(&e->busy);
+	short_lock(&e->busy);
 	e->all |= m;
-	book_unlock(&e->busy);
+	short_unlock(&e->busy);
 }
 
 /** @return the numbers of empty squares of the positions of a book: bit n is set if a position has n of them. */
@@ -5653,8 +5653,8 @@ typedef struct BookMerge {
 	MergeHint *hint;           /**< hints, from the start of the places of each block */
 	struct { int n_added, n_hint; } done[BOOK_BATCH_BLOCKS];
 	int n_owners;              /**< each thread adds the positions of its own buckets */
-	BookTotal n_new, n_unused; /**< positions added; places of the pool no longer used */
-	BookFlag wrong, no_hint;
+	SharedTotal n_new, n_unused; /**< positions added; places of the pool no longer used */
+	RaisedFlag wrong, no_hint;
 } BookMerge;
 
 /** @brief Check that a block holds positions. */

@@ -1,0 +1,162 @@
+/**
+ * @file key_set.h
+ *
+ * A set of keys that several threads fill at the same time: the unique positions of a game base, of an enumeration.
+ *
+ * The keys are shared out by their hash between 1,024 small tables that grow by themselves, each with its lock. A thread keeps the
+ * keys of each table aside, and puts 32 of them at a time (KeySetBuffer): the lock and the waits for the memory are shared by them.
+ *
+ * A key is one number of 64 bits, or two of them (a position): never 0, nor two times 0.
+ *
+ * @date 2026
+ * @author Nikque
+ */
+
+#ifndef EDAX_KEY_SET_H
+#define EDAX_KEY_SET_H
+
+#include "hash.h"
+#include "run.h"
+
+#define KEY_SET_PARTS 1024
+#define KEY_SET_ROOM 32          /**< keys that a thread keeps aside for a table */
+
+typedef struct KeySetPart {
+	ShortLock busy;
+	unsigned int n, size;    /**< keys; places */
+	unsigned long long *key; /**< (0: a free place) */
+	char other[40];          /**< (two threads do not write in the same cache line) */
+} KeySetPart;
+
+typedef struct KeySet {
+	int words;               /**< numbers of a key: 1 or 2 */
+	KeySetPart part[KEY_SET_PARTS];
+} KeySet;
+
+/** The keys that a thread is going to put in a set */
+typedef struct KeySetBuffer {
+	KeySet *set;
+	struct KeySetRoom { unsigned long long key[2 * KEY_SET_ROOM], hash[KEY_SET_ROOM]; } *room;
+	unsigned char n[KEY_SET_PARTS];
+} KeySetBuffer;
+
+/** @brief Make an empty set of keys of 1 or 2 numbers. */
+static KeySet* key_set_new(const int words)
+{
+	KeySet *set = (KeySet*) calloc(1, sizeof *set);
+	if (set == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	set->words = words;
+	return set;
+}
+
+static void key_set_delete(KeySet *set)
+{
+	int i;
+	if (set == NULL) return;
+	for (i = 0; i < KEY_SET_PARTS; ++i) free(set->part[i].key);
+	free(set);
+}
+
+/** @return the number of keys (no thread is putting some). */
+static unsigned long long key_set_count(const KeySet *set)
+{
+	unsigned long long n = 0;
+	int i;
+	for (i = 0; i < KEY_SET_PARTS; ++i) n += set->part[i].n;
+	return n;
+}
+
+/** @brief Mix the bits of two numbers (the high bits choose the table, the low ones the place in it). */
+static inline unsigned long long key_set_hash(const unsigned long long a, const unsigned long long b)
+{
+	unsigned long long h = (a ^ (b << 32 | b >> 32) * 0xC2B2AE3D27D4EB4FULL) * 0x9E3779B97F4A7C15ULL;
+	h = (h ^ h >> 32) * 0xD6E8FEB86659FD93ULL;
+	return h ^ h >> 32;
+}
+
+/** @return the place of a key (the keys are nearly in the order of their hash: a table that grows is read and written from its start to its end). */
+static inline unsigned int key_set_place(const unsigned long long h, const unsigned int size)
+{
+	return (unsigned int) ((h & 0xFFFFFFFFULL) * size >> 32);
+}
+
+/** @return 1 if the key was not there, else 0. */
+static inline unsigned int key_set_put(unsigned long long *key, const unsigned int size, const int words, const unsigned long long *k, const unsigned long long h)
+{
+	unsigned int s = key_set_place(h, size);
+
+	if (words == 1) {
+		for (; key[s]; s = s + 1 < size ? s + 1 : 0) if (key[s] == k[0]) return 0;
+		key[s] = k[0];
+	} else {
+		for (; key[2 * (size_t) s] | key[2 * (size_t) s + 1]; s = s + 1 < size ? s + 1 : 0) if (key[2 * (size_t) s] == k[0] && key[2 * (size_t) s + 1] == k[1]) return 0;
+		key[2 * (size_t) s] = k[0];
+		key[2 * (size_t) s + 1] = k[1];
+	}
+	return 1;
+}
+
+/** @brief Make a table larger (a small step: from 3 to 4 fifths of the places are used). */
+static void key_set_grow(KeySetPart *p, const int words)
+{
+	const unsigned int size = p->size + p->size / 3 + 64;
+	unsigned long long *key = (unsigned long long*) calloc(size, words * sizeof *key);
+	unsigned int s;
+
+	if (key == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	for (s = 0; s < p->size; ++s) {
+		const unsigned long long *k = p->key + (size_t) s * words;
+		if (k[0] | k[words - 1]) key_set_put(key, size, words, k, key_set_hash(k[0], words == 1 ? 0 : k[1]));
+	}
+	free(p->key);
+	p->key = key;
+	p->size = size;
+}
+
+/** @brief Put in a set keys that a thread kept aside for a table. */
+static void key_set_add(KeySet *set, const int i, const unsigned long long *k, const unsigned long long *h, const int n)
+{
+	KeySetPart *p = set->part + i;
+	const int words = set->words;
+	int j;
+
+	short_lock(&p->busy);
+	while ((p->n + n) * 5ULL >= p->size * 4ULL) key_set_grow(p, words);
+	for (j = 0; j < n; ++j) PREFETCH(p->key + (size_t) key_set_place(h[j], p->size) * words);
+	for (j = 0; j < n; ++j) p->n += key_set_put(p->key, p->size, words, k + j * words, h[j]);
+	short_unlock(&p->busy);
+}
+
+static void key_set_buffer_open(KeySetBuffer *b, KeySet *set)
+{
+	b->set = set;
+	b->room = (struct KeySetRoom*) malloc(KEY_SET_PARTS * sizeof *b->room);
+	if (b->room == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	memset(b->n, 0, sizeof b->n);
+}
+
+/** @brief Put in the set the keys that are still aside. */
+static void key_set_buffer_close(KeySetBuffer *b)
+{
+	int i;
+	for (i = 0; i < KEY_SET_PARTS; ++i) if (b->n[i]) key_set_add(b->set, i, b->room[i].key, b->room[i].hash, b->n[i]);
+	free(b->room);
+}
+
+/** @brief Add a key (k1: its second number, 0 if the keys of the set have one). */
+static inline void key_set_buffer_add(KeySetBuffer *b, const unsigned long long k0, const unsigned long long k1)
+{
+	const unsigned long long h = key_set_hash(k0, k1);
+	const int i = (int) (h >> 54), n = b->n[i];
+	struct KeySetRoom *r = b->room + i;
+
+	if (b->set->words == 1) r->key[n] = k0;
+	else { r->key[2 * n] = k0; r->key[2 * n + 1] = k1; }
+	r->hash[n] = h;
+	if ((b->n[i] = (unsigned char) (n + 1)) == KEY_SET_ROOM) {
+		key_set_add(b->set, i, r->key, r->hash, KEY_SET_ROOM);
+		b->n[i] = 0;
+	}
+}
+
+#endif /* EDAX_KEY_SET_H */

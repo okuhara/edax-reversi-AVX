@@ -14,6 +14,8 @@
 #include "search.h"
 #include "perft.h"
 #include "book.h"
+#include "key_set.h"
+#include "run.h"
 
 #include <assert.h>
 #include <errno.h>
@@ -264,6 +266,54 @@ static bool wthor_players_save(WthorBase *base, const char *file)
 	return ok;
 }
 
+/** The places of the players by name: the first one with each name (slot[k]: place + 1, 0: none) */
+typedef struct WthorNames {
+	int *slot;
+	int size;                  /**< power of 2, more than twice the names */
+	int n;                     /**< players seen */
+} WthorNames;
+
+static unsigned int wthor_name_hash(const char *name)
+{
+	unsigned int h = 2166136261u;
+	while (*name) h = (h ^ (unsigned char) *name++) * 16777619u;
+	return h ^ h >> 15;
+}
+
+static void wthor_names_free(WthorBase *base)
+{
+	if (base->names) free(base->names->slot);
+	free(base->names);
+	base->names = NULL;
+}
+
+/** @brief Put the players that were not seen yet in the table. @return false: no memory (the table is then not used) */
+static bool wthor_names_update(WthorBase *base)
+{
+	WthorNames *t = base->names;
+
+	if (t == NULL) base->names = t = (WthorNames*) calloc(1, sizeof *t);
+	if (t == NULL) return false;
+	if (t->size <= 2LL * base->n_players || t->n > base->n_players) {
+		int size = MAX(t->size, 1024);
+
+		while (size <= 4LL * base->n_players) size *= 2;
+		free(t->slot);
+		t->slot = (int*) calloc(size, sizeof *t->slot);
+		t->size = t->slot ? size : 0;
+		t->n = 0;
+		if (t->slot == NULL) return false;
+	}
+	for (; t->n < base->n_players; ++t->n) {
+		const char *name = base->player[t->n];
+		unsigned int k = wthor_name_hash(name) & (t->size - 1);
+
+		while (t->slot[k] && strcmp(name, base->player[t->slot[k] - 1]) != 0) k = (k + 1) & (t->size - 1);
+		if (!t->slot[k]) t->slot[k] = t->n + 1;
+	}
+	return true;
+}
+
 /**
  * @brief Get a Wthor player's index.
  *
@@ -279,8 +329,19 @@ int wthor_player_get(WthorBase *base, const char *name)
 	assert(base != NULL && name != NULL);
 	assert(base->player != NULL && base->n_players > 0);
 
-	for (i = 0; i < base->n_players; ++i) {
-		if (strcmp(name, base->player[i]) == 0) return i;
+	if (wthor_names_update(base)) {
+		const WthorNames *t = base->names;
+
+		unsigned int k;
+
+		for (k = wthor_name_hash(name) & (t->size - 1); (i = t->slot[k] - 1) >= 0; k = (k + 1) & (t->size - 1)) {
+			if (strcmp(name, base->player[i]) == 0) return i;
+		}
+		i = base->n_players;
+	} else {
+		for (i = 0; i < base->n_players; ++i) {
+			if (strcmp(name, base->player[i]) == 0) return i;
+		}
 	}
 
 	n = base->n_players + 1;
@@ -386,6 +447,7 @@ void wthor_init(WthorBase *base)
 	base->tournament = NULL;
 	base->player = NULL;
 	base->game = NULL;
+	base->names = NULL;
 	wthor_header_set(&base->header, 0, 0, 0);
 }
 
@@ -447,6 +509,7 @@ void wthor_free(WthorBase *base)
 	free(base->player);
 	free(base->tournament);
 	free(base->game);
+	wthor_names_free(base);
 	wthor_init(base);
 }
 
@@ -776,6 +839,43 @@ void base_free(Base *base)
 }
 
 /**
+ * @brief Add games to a game database.
+ *
+ * @return the number of games added: fewer than n if the memory is exhausted.
+ */
+static int base_append_games(Base *base, const Game *game, const int n)
+{
+	int done = 0, k;
+
+	while (done < n) {
+		if (base->n_games == base->size) {
+			Game *ptr;
+			int size = base->size;
+
+			if (size == 0) size = 16384;
+			else if (size < 1 << 20) size *= 2;
+			else size += (int) MIN((long long) size / 2, INT_MAX - (long long) size);
+			ptr = (Game*) realloc(base->game, size * sizeof (Game));
+			if (ptr == NULL && base->size >= 1 << 14 && base->size < INT_MAX / 2) { // (a smaller step: twice the memory may be too much for a program of 32 bits)
+				size = base->size + base->size / 16;
+				ptr = (Game*) realloc(base->game, size * sizeof (Game));
+			}
+			if (ptr == NULL || size == base->size) {
+				error("cannot reallocate base game");
+				break;
+			}
+			base->game = ptr;
+			base->size = size;
+		}
+		k = MIN(n - done, base->size - base->n_games);
+		memcpy(base->game + base->n_games, game + done, k * sizeof (Game));
+		base->n_games += k;
+		done += k;
+	}
+	return done;
+}
+
+/**
  * @brief Add a game to a game database.
  *
  * @param base Game base.
@@ -784,22 +884,7 @@ void base_free(Base *base)
  */
 bool base_append(Base *base, const Game *game)
 {
-	if (base->n_games == base->size) {
-		Game *ptr;
-		int size = base->size;
-
-		if (size == 0) size = 16384;
-		else size *= 2;
-		ptr = (Game*) realloc(base->game, size * sizeof (Game));
-		if (ptr == NULL) {
-			error("cannot reallocate base game");
-			return false;
-		}
-		base->game = ptr;
-		base->size = size;
-	}
-	base->game[base->n_games++] = *game;
-	return true;
+	return base_append_games(base, game, 1) == 1;
 }
 
 /** A game and its place in the base, to sort the games (base_unique). */
@@ -835,6 +920,68 @@ static int base_game_compare(const void *a, const void *b)
 // (the same games keep the order of the base: the order is total)
 DEFINE_SORT(games_sort, BaseGameRef, GAME_LESS, base_game_compare)
 
+/** What the threads that sort games share. */
+typedef struct BaseSort {
+	BaseGameRef *ref, *copy;
+	int start[257];            /**< first game of each group */
+} BaseSort;
+
+static void base_sort_group(void *v, const int g)
+{
+	const BaseSort *s = (const BaseSort*) v;
+	const int n = s->start[g + 1] - s->start[g];
+
+	games_sort(s->copy + s->start[g], n);
+	memcpy(s->ref + s->start[g], s->copy + s->start[g], n * sizeof *s->copy);
+}
+
+/** @return the group of a game (the hash of the moves has 32 bits). */
+static inline int base_sort_group_of(const BaseGameRef *r)
+{
+	return r->game->hash >> 32 ? 255 : (int) (r->game->hash >> 24);
+}
+
+/**
+ * @brief Sort games (base_unique).
+ *
+ * base_game_compare ends with the place in the base: a total order, any sort gives the same order. With several threads, the games are first
+ * put in 256 groups by the start of their hash, which the order looks at first.
+ */
+static void base_sort(BaseGameRef *ref, const int n)
+{
+	BaseSort s;
+	int i, next[256];
+
+	s.copy = NULL;
+	if (options.n_task > 1 && n >= 4096) s.copy = (BaseGameRef*) malloc(n * sizeof *s.copy);
+	if (s.copy == NULL) {
+		games_sort(ref, n);
+		return;
+	}
+	s.ref = ref;
+	memset(s.start, 0, sizeof s.start);
+	for (i = 0; i < n; ++i) ++s.start[base_sort_group_of(ref + i) + 1];
+	for (i = 0; i < 256; ++i) s.start[i + 1] += s.start[i];
+	memcpy(next, s.start, sizeof next);
+	for (i = 0; i < n; ++i) s.copy[next[base_sort_group_of(ref + i)]++] = ref[i];
+	run_each(256, options.n_task, base_sort_group, &s);
+	free(s.copy);
+}
+
+/** What the threads that look for the games that are there twice share. */
+typedef struct BaseUnique {
+	const BaseGameRef *ref;
+	bool *keep;
+	int n;
+} BaseUnique;
+
+static void base_unique_part(void *v, const int part)
+{
+	const BaseUnique *u = (const BaseUnique*) v;
+	int i;
+	for (i = part * 65536; i < MIN(u->n, (part + 1) * 65536); ++i) u->keep[u->ref[i].i] = (i == 0 || !game_equals(u->ref[i - 1].game, u->ref[i].game));
+}
+
 /**
  * @brief Make games unique in the game database.
  *
@@ -857,10 +1004,12 @@ void base_unique(Base *base)
 			ref[i].game = base->game + i;
 			ref[i].i = i;
 		}
-		games_sort(ref, base->n_games);
-		for (i = 0; i < base->n_games; ++i) {
-			keep[ref[i].i] = (i == 0 || !game_equals(ref[i - 1].game, ref[i].game));
-		}
+		BaseUnique u;
+		u.ref = ref;
+		u.keep = keep;
+		u.n = base->n_games;
+		base_sort(ref, base->n_games);
+		run_each((base->n_games + 65535) / 65536, options.n_task, base_unique_part, &u);
 		for (i = k = 0; i < base->n_games; ++i) {
 			if (keep[i]) base->game[k++] = base->game[i];
 		}
@@ -877,78 +1026,363 @@ void base_unique(Base *base)
 	base->n_games = k;
 }
 
+static bool base_edx_from(Game *game, const char *data) { return game_import_edx_from(game, data); }
+static bool base_wthor_from(Game *game, const char *data)
+{
+	WthorGame thor;
+
+	memcpy(&thor, data, sizeof thor);
+	wthor_to_game(&thor, game);
+	return true;
+}
+
+/** The games read from a part of a file by a thread */
+typedef struct BasePart {
+	const char *first, *last;  /**< the part: its games start there */
+	const char *end;           /**< after the last game read */
+	Game *game;
+	int n, size;
+	struct BaseTold { const char *p; int n; } *told; /**< the games that have a warning to write (their place, and the number of the others before them) */
+	int n_told, told_size;
+} BasePart;
+
+/** @return the next character that is not a space: between two games, the parsers do not see them (in the text form, an empty line is a game) */
+static const char* base_text_skip(const char *p, const char *end, int (*load)(Game*, GameText*))
+{
+	if (load != game_import_text_from) while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p;
+	return p;
+}
+
+/** @return what reads the games of a text. */
+static GameText base_text(const char *p, const char *end, const char *start, const bool quiet)
+{
+	GameText t;
+
+	memset(&t, 0, sizeof t);
+	t.p = p;
+	t.end = end;
+	t.start = start;
+	t.quiet = quiet;
+	return t;
+}
+
+/** @brief Read quietly the games that start in a part. It stops before a game that is not whole; the ones that have a warning to write are to be read again. */
+static void base_part_read(BasePart *part, int (*load)(Game*, GameText*), const char *end, const char *start)
+{
+	GameText t = base_text(part->first, end, start, true);
+
+	part->n = part->n_told = 0;
+	part->end = part->first;
+	while (t.p < part->last) {
+		const char *const p = t.p;
+		int r;
+
+		if (part->n == part->size) {
+			const int size = part->size ? 2 * part->size : 1024;
+			Game *game = (Game*) realloc(part->game, size * sizeof *game);
+
+			if (game == NULL) return;
+			part->game = game;
+			part->size = size;
+		}
+		r = load(part->game + part->n, &t);
+		if ((r != GAME_IMPORT_READ && r != GAME_IMPORT_SKIPPED) || t.at_end) return;
+		if (t.warned || r == GAME_IMPORT_SKIPPED) {
+			if (part->n_told == part->told_size) {
+				const int size = 2 * part->told_size + 64;
+				struct BaseTold *told = (struct BaseTold*) realloc(part->told, size * sizeof *told);
+
+				if (told == NULL) return;
+				part->told = told;
+				part->told_size = size;
+			}
+			part->told[part->n_told].p = p;
+			part->told[part->n_told++].n = part->n;
+			t.warned = false;
+		} else ++part->n;
+		part->end = t.p = base_text_skip(t.p, part->last, load);
+	}
+}
+
+/** @return a place after p where a game probably starts (base_read_text looks if one does), or end */
+static const char* base_text_cut(const char *p, const char *end, int (*load)(Game*, GameText*))
+{
+	while ((p = (const char*) memchr(p, '\n', end - p)) != NULL && ++p < end) {
+		if (load == game_import_text_from) return p;
+		if (load == game_import_pgn_from) {
+			if (end - p >= 7 && memcmp(p, "[Event ", 7) == 0) return p;
+		} else if (end - p >= 2 && p[0] == '(' && p[1] == ';') return p;
+	}
+	return end;
+}
+
+/** What reads the games of a text file (see base_read_text). */
+typedef struct BaseReader {
+	int (*load)(Game*, GameText*);
+	int (*take)(void*, const Game*, int);
+	void *to;
+	BasePart *part;
+	const char *p;             /**< next game */
+	const char *start, *end;   /**< start of the file (NULL: it is before the block), end of the block */
+	int n_games;
+	bool last;                 /**< the block is the last one */
+	bool stop, ok;
+} BaseReader;
+
+static void base_reader_part(void *v, const int i)
+{
+	BaseReader *r = (BaseReader*) v;
+	base_part_read(r->part + i, r->load, r->end, r->start);
+}
+
+/** @brief Give games to the caller. */
+static void base_reader_give(BaseReader *r, const Game *game, const int count)
+{
+	const int most = MIN(count, INT_MAX - r->n_games), taken = r->take(r->to, game, most);
+
+	r->n_games += taken;
+	if (taken < count) { r->ok = false; r->stop = true; }
+}
+
+/** @brief Read one game, with its warnings. @return false if it goes on after the block. */
+static bool base_reader_read(BaseReader *r)
+{
+	Game game;
+	GameText t = base_text(r->p, r->end, r->start, true);
+	int state = r->load(&game, &t);
+
+	if (t.at_end && !r->last) return false;
+	if (t.warned) {
+		t = base_text(r->p, r->end, r->start, false);
+		state = r->load(&game, &t);
+	}
+	r->p = base_text_skip(t.p, r->end, r->load);
+	if (state == GAME_IMPORT_READ) base_reader_give(r, &game, 1);
+	else if (state == GAME_IMPORT_SKIPPED) r->ok = false; // Collect subsequent valid games, but never replace a database read only in part.
+	else {
+		// a ggf or sgf game cut by the end of the file: the file is not complete (base correct does not replace it)
+		if (state == GAME_IMPORT_INCOMPLETE) r->ok = false;
+		r->stop = true;
+	}
+	return true;
+}
+
 /**
- * @brief Read a game from a file: GAME_IMPORT_READ, GAME_IMPORT_NONE (no game left), or GAME_IMPORT_INCOMPLETE
- * (a game cut by the end of the file: the file is not read completely).
+ * @brief Read the games of a text file.
+ *
+ * What a parser reads only depends on where it starts: the threads read the games from several places of a block at the same time, and the games of a
+ * place are taken if the games before it end there. Else, and for the games that have a warning to write, they are read one by one in their order.
+ *
+ * @param f File (opened in binary mode).
+ * @param load Parser.
+ * @param take Given the games (their number too); it returns how many it took.
+ * @param to Given to take.
+ * @param ok Set to false if the file is not read to its end, or if a game was left out.
+ * @return the number of games taken.
  */
-static int base_import_text(Game *game, FILE *f) { return game_import_text_status(game, f); }
-static int base_import_pgn(Game *game, FILE *f) { return game_import_pgn_checked(game, f) ? GAME_IMPORT_READ : GAME_IMPORT_NONE; }
-static int base_import_edx(Game *game, FILE *f) { return game_read_checked(game, f) ? GAME_IMPORT_READ : GAME_IMPORT_NONE; }
-static int base_import_wthor(Game *game, FILE *f) { game_import_wthor(game, f); return feof(f) ? GAME_IMPORT_NONE : GAME_IMPORT_READ; }
+static int base_read_text(FILE *f, int (*load)(Game*, GameText*), int (*take)(void*, const Game*, int), void *to, bool *ok)
+{
+	const int n_threads = options.n_task, n_parts = n_threads > 1 ? MIN(4 * n_threads, 128) : 1;
+	size_t size = (size_t) MIN(n_parts, 64) << 18, n = 0;
+	char *data = (char*) malloc(size), *more;
+	const char *cut;
+	bool first = true;
+	BaseReader r;
+	int i, j;
+
+	memset(&r, 0, sizeof r);
+	r.load = load;
+	r.take = take;
+	r.to = to;
+	r.ok = true;
+	r.part = (BasePart*) calloc(n_parts, sizeof *r.part);
+	if (data == NULL || r.part == NULL) {
+		warn("Cannot allocate the memory to read the games\n");
+		r.ok = false;
+		r.stop = true;
+	}
+	while (!r.stop) {
+		if (!r.last) {
+			const size_t want = size - n, got = text_read(data + n, want, f);
+			n += got;
+			r.last = got < want;
+			if (ferror(f)) r.ok = false; // (the games before the error are read)
+		}
+		r.p = cut = data;
+		r.end = data + n;
+		r.start = first ? data : NULL;
+		for (i = 0; i < n_parts; ++i) {
+			r.part[i].first = cut;
+			if (i + 1 == n_parts || cut == r.end) cut = r.end;
+			else if (cut < data + n / n_parts * (i + 1)) cut = base_text_cut(data + n / n_parts * (i + 1), r.end, load);
+			r.part[i].last = cut;
+		}
+		run_each(n_parts, n < 65536 ? 1 : n_threads, base_reader_part, &r);
+		for (i = 0; !r.stop; ) {
+			while (i < n_parts && (r.part[i].first < r.p || r.part[i].first == r.part[i].end)) ++i;
+			if (i < n_parts && r.part[i].first == r.p) {
+				const BasePart *const a = r.part + i++;
+				int k = 0;
+
+				for (j = 0; j < a->n_told && !r.stop; k = a->told[j++].n) {
+					if (a->told[j].n > k) base_reader_give(&r, a->game + k, a->told[j].n - k);
+					r.p = a->told[j].p;
+					if (!r.stop) base_reader_read(&r);
+				}
+				if (!r.stop && a->n > k) base_reader_give(&r, a->game + k, a->n - k);
+				r.p = a->end;
+			} else if (!base_reader_read(&r)) break; // (with what comes after it)
+		}
+		if (r.stop) break;
+		n = (size_t) (r.end - r.p);
+		memmove(data, r.p, n);
+		if (r.p > data) first = false;
+		if (n == size) { // (a game longer than the block)
+			more = (char*) realloc(data, 2 * size);
+			if (more == NULL) {
+				warn("Cannot allocate the memory to read the games\n");
+				r.ok = false;
+				break;
+			}
+			data = more;
+			size *= 2;
+		}
+	}
+	if (r.part) for (i = 0; i < n_parts; ++i) { free(r.part[i].game); free(r.part[i].told); }
+	free(r.part);
+	free(data);
+	if (!r.ok) *ok = false;
+	return r.n_games;
+}
+
+enum { RECORDS_PIECE = 1024, RECORDS_PARTS = 128 };
+
+/** What the threads that read a file of records share. */
+typedef struct BaseRecords {
+	const char *data;
+	size_t size;               /**< size of a record */
+	bool (*load)(Game*, const char*);
+	Game *game;
+	int n;                     /**< records read */
+	int sound[RECORDS_PARTS];  /**< games before the first record of each piece that is not one */
+} BaseRecords;
+
+static void base_records_load(void *v, const int i)
+{
+	BaseRecords *r = (BaseRecords*) v;
+	const int end = MIN(r->n, (i + 1) * RECORDS_PIECE);
+	int k = i * RECORDS_PIECE;
+
+	while (k < end && r->load(r->game + k, r->data + k * r->size)) ++k;
+	r->sound[i] = k - i * RECORDS_PIECE;
+}
+
+/**
+ * @brief Read the games of a file of records of the same size.
+ *
+ * @param f File, at its first record.
+ * @param size Size of a record.
+ * @param load Reads a record: false if it does not hold a game (the reading stops).
+ * @param take Given the games (their number too); it returns how many it took.
+ * @param to Given to take.
+ * @param ok Set to false if the file is not read to its end.
+ * @param rest Bytes of the record cut by the end of the file.
+ * @return the number of games taken.
+ */
+static int base_read_records(FILE *f, const size_t size, bool (*load)(Game*, const char*), int (*take)(void*, const Game*, int), void *to, bool *ok, size_t *rest)
+{
+	const int n_parts = options.n_task > 1 ? MIN(4 * options.n_task, RECORDS_PARTS) : 1;
+	const size_t room = (size_t) n_parts * RECORDS_PIECE;
+	char *data = (char*) malloc(room * size);
+	BaseRecords r;
+	int n_games = 0, n, taken, i;
+	bool last = false;
+
+	r.data = data;
+	r.size = size;
+	r.load = load;
+	r.game = (Game*) malloc(room * sizeof *r.game);
+	*rest = 0;
+	if (data == NULL || r.game == NULL) {
+		warn("Cannot allocate the memory to read the games\n");
+		*ok = false;
+	} else while (!last) {
+		const size_t got = fread(data, 1, room * size, f);
+
+		n = r.n = (int) (got / size);
+		last = n < n_parts * RECORDS_PIECE;
+		if (last) *rest = got % size;
+		if (ferror(f)) *ok = false;
+		run_each((n + RECORDS_PIECE - 1) / RECORDS_PIECE, options.n_task, base_records_load, &r);
+		for (i = 0; i < (n + RECORDS_PIECE - 1) / RECORDS_PIECE; ++i) {
+			if (r.sound[i] < MIN(RECORDS_PIECE, n - i * RECORDS_PIECE)) { // (a game that is not one)
+				n = i * RECORDS_PIECE + r.sound[i];
+				*ok = false;
+				last = true;
+			}
+		}
+		taken = take(to, r.game, MIN(n, INT_MAX - n_games));
+		n_games += taken;
+		if (taken < n) { *ok = false; last = true; }
+	}
+	free(data);
+	free(r.game);
+	return n_games;
+}
 
 /**
  * @brief Read the games of a file, one after the other.
  *
  * @param file Game filename.
- * @param take Given each game; false stops the reading.
+ * @param take Given the games (their number too); it returns how many it took: fewer stops the reading.
  * @param to Given to take.
  * @param complete Set to true if the file was opened and read to its end, without any error.
  * @return the number of games taken.
  */
-static int base_read_games(const char *file, bool (*take)(void*, const Game*), void *to, bool *complete)
+static int base_read_games(const char *file, int (*take)(void*, const Game*, int), void *to, bool *complete)
 {
-	int (*load)(Game*, FILE*) = base_import_text;
-	Game game;
+	int (*load)(Game*, GameText*) = NULL;
 	FILE *f;
 	char ext[8];
-	int l, n_games = 0, r;
-	bool ok = true;
-	WthorHeader header;
+	int l, n_games = 0;
+	bool ok = true, is_wthor, is_edx;
+	size_t rest;
 
 	*complete = false;
 	l = strlen(file);
 	if (l < 4) { warn("Unknown game format extension: %s\n", file); return 0; }
 	strcpy(ext, file + l - 4); string_to_lowercase(ext);
-	if (strcmp(ext, ".txt") == 0) load = base_import_text;
-	else if (strcmp(ext, ".ggf") == 0) load = game_import_ggf_checked;
-	else if (strcmp(ext, ".sgf") == 0) load = game_import_sgf_checked;
-	else if (strcmp(ext, ".pgn") == 0) load = base_import_pgn;
-	else if (strcmp(ext, ".wtb") == 0) load = base_import_wthor;
-	else if (strcmp(ext, ".edx") == 0) load = base_import_edx;
-	else {
+	is_wthor = strcmp(ext, ".wtb") == 0;
+	is_edx = strcmp(ext, ".edx") == 0;
+	if (strcmp(ext, ".txt") == 0) load = game_import_text_from;
+	else if (strcmp(ext, ".ggf") == 0) load = game_import_ggf_from;
+	else if (strcmp(ext, ".sgf") == 0) load = game_import_sgf_from;
+	else if (strcmp(ext, ".pgn") == 0) load = game_import_pgn_from;
+	else if (!is_wthor && !is_edx) {
 		warn("Unknown game format extension: %s\n", ext);
 		return 0;
 	}
 
-	if (load == base_import_wthor || load == base_import_edx) f = fopen(file, "rb");
-	else f = fopen(file, "r");
+	f = fopen(file, "rb"); // (see text_read)
 	if (f == NULL) {
 		warn("Cannot open file %s\n", file);
 		return 0;
 	}
 
 	info("[loading games...");
-	if (load == base_import_wthor && !wthor_header_read(&header, f)) ok = false;
-	// the last game of a file is read when the end of the file is reached (a text file without an end of line
-	// after its last game, a pgn file): up to v4.5.5-nikque.15 it was not added
-	while ((r = load(&game, f)) == GAME_IMPORT_READ || r == GAME_IMPORT_SKIPPED) {
-		if (ferror(f)) { ok = false; break; }
-		if (r == GAME_IMPORT_SKIPPED) {
-			// Collect subsequent valid games, but never replace a database read only in part.
-			ok = false;
-			continue;
-		}
-		if (n_games == INT_MAX || !take(to, &game)) { ok = false; break; }
-		++n_games;
-	}
-	if (ferror(f)) ok = false;
-	// a ggf or sgf game cut by the end of the file: the file is not complete (base correct does not replace it)
-	if (r == GAME_IMPORT_INCOMPLETE) ok = false;
-	// a binary file ends after its last game: a truncated or damaged game stops before (up to v4.5.5-nikque.15
-	// the games read until then were taken for the whole file)
-	if (load == base_import_edx && (!feof(f) || ftell(f) % (long) sizeof (Game) != 0)) ok = false;
-	// a wthor file holds the count of its games in its header: fewer games is a truncated file
-	if (ok && load == base_import_wthor && n_games < header.n_games) ok = false;
+	if (is_wthor) {
+		WthorHeader header;
+
+		if (!wthor_header_read(&header, f)) ok = false;
+		n_games = base_read_records(f, sizeof (WthorGame), base_wthor_from, take, to, &ok, &rest);
+		// a wthor file holds the count of its games in its header: fewer games is a truncated file
+		if (ok && n_games < header.n_games) ok = false;
+	} else if (is_edx) {
+		n_games = base_read_records(f, sizeof (Game), base_edx_from, take, to, &ok, &rest);
+		// a binary file ends after its last game: a truncated or damaged game stops before (up to v4.5.5-nikque.15
+		// the games read until then were taken for the whole file)
+		if (rest) ok = false;
+	} else n_games = base_read_text(f, load, take, to, &ok);
 	info("done (%d games loaded)]\n", n_games);
 	if (!ok) warn("%s could not be read completely (%d games loaded)\n", file, n_games);
 
@@ -958,10 +1392,10 @@ static int base_read_games(const char *file, bool (*take)(void*, const Game*), v
 	return n_games;
 }
 
-/** @brief Take a game into a base (see base_read_games). */
-static bool base_take_game(void *to, const Game *game)
+/** @brief Take games into a base (see base_read_games). */
+static int base_take_games(void *to, const Game *game, const int n)
 {
-	return base_append((Base*) to, game);
+	return base_append_games((Base*) to, game, n);
 }
 
 /**
@@ -974,7 +1408,7 @@ static bool base_take_game(void *to, const Game *game)
  */
 static bool base_load_checked(Base *base, const char *file, bool *complete)
 {
-	base_read_games(file, base_take_game, base, complete);
+	base_read_games(file, base_take_games, base, complete);
 	return base->n_games > 0;
 }
 
@@ -991,6 +1425,8 @@ bool base_load(Base *base, const char *file)
 	return base_load_checked(base, file, &complete) && complete;
 }
 
+static int base_writer_add_games(BaseWriter*, const Game*, const int);
+
 /**
  * @brief Save a game database.
  *
@@ -1005,15 +1441,12 @@ bool base_save(const Base *base, const char *file)
 	// the games of the file, then the new ones, to another file that replaces it once they are all written
 	// (up to v4.5.5-nikque.32 the file was written in place: a write that failed lost the games that it held)
 	BaseWriter *w = base_writer_open(file);
-	int i;
 
 	if (w == NULL) return false;
-	for (i = 0; i < base->n_games; ++i) {
-		if (!base_writer_add(w, base->game + i)) {
-			warn("Cannot save the games to %s: it was not replaced\n", file);
-			base_writer_abort(w);
-			return false;
-		}
+	if (base_writer_add_games(w, base->game, base->n_games) != base->n_games) {
+		warn("Cannot save the games to %s: it was not replaced\n", file);
+		base_writer_abort(w);
+		return false;
 	}
 	return base_writer_close(w);
 }
@@ -1063,16 +1496,141 @@ bool base_add_file(const char *from, const char *to, const bool unique)
  */
 struct BaseWriter {
 	FILE *f;
-	void (*save)(const Game*, FILE*); /**< NULL: wthor */
+	enum { BASE_WRITER_TEXT, BASE_WRITER_EDX, BASE_WRITER_WTHOR } form;
+	char* (*put)(const Game*, char*); /**< writes a game as a text */
 	WthorBase wthor;                  /**< players, and the header */
 	long long n_games;                /**< games of the file */
+	Game *kept;                       /**< the games given one by one (base_writer_add), written together */
+	int n_kept;
+	Game *writing;                    /**< the ones that a thread is writing (see base_writer_flush) */
+	int n_writing;
+	Thread thread;
+	bool running;
 	bool ok;
 	char file[FILENAME_MAX + 1];
 	char tmp_file[FILENAME_MAX + 1];
 };
 
+enum { WRITER_KEPT = 16384, WRITER_PIECE = 256, WRITER_ROOM = WRITER_PIECE * 640 };
+
+/** Games written to the memory by a thread */
+typedef struct BasePiece {
+	char *text;
+	size_t n, size;
+} BasePiece;
+
+/** What the threads that write games to the memory share. */
+typedef struct BaseWriting {
+	const BaseWriter *w;
+	const Game *game;
+	int n;
+	BasePiece *piece;
+	WthorGame *thor;
+	RaisedFlag failed;
+} BaseWriting;
+
+static void base_writing_text(void *v, const int i)
+{
+	BaseWriting *b = (BaseWriting*) v;
+	BasePiece *const p = b->piece + i;
+	int k;
+
+	p->n = 0;
+	for (k = i * WRITER_PIECE; k < MIN(b->n, (i + 1) * WRITER_PIECE); ++k) {
+		char *text;
+		if (p->size - p->n < 2 * GAME_TEXT_MAX) {
+			const size_t size = MAX(2 * p->size, (size_t) WRITER_ROOM);
+			text = (char*) realloc(p->text, size);
+			if (text == NULL) { flag_set(&b->failed); return; }
+			p->text = text;
+			p->size = size;
+		}
+		text = p->text + p->n;
+		p->n += text_set_ends(text, b->w->put(b->game + k, text) - text);
+	}
+}
+
+static void base_writing_wthor(void *v, const int i)
+{
+	BaseWriting *b = (BaseWriting*) v;
+	int k;
+	for (k = i * WRITER_PIECE; k < MIN(b->n, (i + 1) * WRITER_PIECE); ++k) game_to_wthor(b->game + k, b->thor + k);
+}
+
 /**
- * @brief Write a game to a file being written.
+ * @brief Write games to a file being written.
+ *
+ * The threads write the games to the memory, and the calling one writes them to the file in their order.
+ *
+ * @param w File being written.
+ * @param game Games.
+ * @param n Number of games.
+ * @return the number of games written: fewer than n if they cannot be (the file will be left as it was).
+ */
+static int base_writer_add_games(BaseWriter *w, const Game *game, const int n)
+{
+	const int n_pieces = MIN(options.n_task > 1 ? MIN(4 * options.n_task, 256) : 1, (n + WRITER_PIECE - 1) / WRITER_PIECE);
+	const long long room = INT_MAX - w->n_games;
+	BaseWriting b;
+	int done = 0, i, k;
+
+	if (!w->ok || n <= 0) return 0;
+	b.w = w;
+	b.piece = (BasePiece*) calloc(MAX(n_pieces, 1), sizeof *b.piece);
+	b.failed.set = 0;
+	if (b.piece == NULL) w->ok = false;
+	while (w->ok && done < n) {
+		const int count = (int) MIN((long long) MIN(n - done, n_pieces * WRITER_PIECE), room - done);
+		const int n_used = (count + WRITER_PIECE - 1) / WRITER_PIECE;
+
+		if (count <= 0) {
+			warn("%s cannot hold more than %d games\n", w->file, INT_MAX);
+			w->ok = false;
+			break;
+		}
+		b.game = game + done;
+		b.n = count;
+		if (w->form == BASE_WRITER_EDX) {
+			fwrite(b.game, sizeof (Game), count, w->f);
+		} else if (w->form == BASE_WRITER_TEXT) {
+			run_each(n_used, options.n_task, base_writing_text, &b);
+			if (flag_is_set(&b.failed)) { errno = ENOMEM; w->ok = false; }
+			for (i = 0; w->ok && i < n_used; ++i) if (fwrite(b.piece[i].text, 1, b.piece[i].n, w->f) != b.piece[i].n) w->ok = false;
+		} else {
+			b.thor = (WthorGame*) malloc(count * sizeof *b.thor);
+			if (b.thor == NULL) w->ok = false;
+			else run_each(n_used, options.n_task, base_writing_wthor, &b);
+			for (k = 0; w->ok && k < count; ++k) {
+				b.thor[k].black = wthor_player_get(&w->wthor, b.game[k].name[BLACK]);
+				b.thor[k].white = wthor_player_get(&w->wthor, b.game[k].name[WHITE]);
+				if (w->wthor.n_players > USHRT_MAX) { // (a game holds the index of a player in 16 bits)
+					warn("%s cannot hold more than %d players\n", w->file, USHRT_MAX);
+					w->ok = false;
+				}
+			}
+			if (!w->ok) {
+				free(b.thor);
+				break;
+			}
+			if (fwrite(b.thor, sizeof *b.thor, count, w->f) != (size_t) count) w->ok = false;
+			free(b.thor);
+		}
+		if (ferror(w->f)) w->ok = false;
+		if (!w->ok) warn("Error while writing %s\n", w->tmp_file);
+		else {
+			w->n_games += count;
+			done += count;
+		}
+	}
+	if (b.piece) for (i = 0; i < n_pieces; ++i) free(b.piece[i].text);
+	free(b.piece);
+	return done;
+}
+
+static bool base_writer_flush(BaseWriter*, const bool);
+
+/**
+ * @brief Write a game to a file being written (with some others: a game that cannot be written may be told by a later call, or by base_writer_close).
  *
  * @param w File being written.
  * @param game Game.
@@ -1080,37 +1638,60 @@ struct BaseWriter {
  */
 bool base_writer_add(BaseWriter *w, const Game *game)
 {
-	if (!w->ok) return false;
-	if (w->n_games >= INT_MAX) {
-		warn("%s cannot hold more than %d games\n", w->file, INT_MAX);
-		return w->ok = false;
+	if (w->kept == NULL) {
+		if (!w->ok) return false;
+		if ((w->kept = (Game*) malloc(WRITER_KEPT * sizeof *w->kept)) == NULL) return base_writer_add_games(w, game, 1) == 1;
 	}
-	if (w->save) {
-		w->save(game, w->f);
-	} else {
-		WthorGame thor;
-		const int black = wthor_player_get(&w->wthor, game->name[BLACK]);
-		const int white = wthor_player_get(&w->wthor, game->name[WHITE]);
-
-		if (w->wthor.n_players > USHRT_MAX) { // (a game holds the index of a player in 16 bits)
-			warn("%s cannot hold more than %d players\n", w->file, USHRT_MAX);
-			return w->ok = false;
-		}
-		game_to_wthor(game, &thor);
-		thor.black = black;
-		thor.white = white;
-		if (fwrite(&thor, sizeof thor, 1, w->f) != 1) w->ok = false;
-	}
-	if (ferror(w->f)) w->ok = false;
-	if (w->ok) ++w->n_games;
-	else warn("Error while writing %s\n", w->tmp_file);
-	return w->ok;
+	w->kept[w->n_kept++] = *game;
+	return w->n_kept < WRITER_KEPT || base_writer_flush(w, true);
 }
 
-/** @brief Take a game of the file into the file being written (see base_read_games). */
-static bool base_writer_take(void *to, const Game *game)
+/** @brief The thread that writes the games kept by base_writer_add. */
+static void* base_writer_run(void *v)
 {
-	return base_writer_add((BaseWriter*) to, game);
+	BaseWriter *w = (BaseWriter*) v;
+
+	base_writer_add_games(w, w->writing, w->n_writing);
+	return NULL;
+}
+
+/**
+ * @brief Write the games kept by base_writer_add, after the ones that are being written.
+ *
+ * @param w File being written.
+ * @param more Other games follow: with several threads (n-tasks), another one writes these ones, while the caller looks for the next ones.
+ * @return false if the games given before cannot be written.
+ */
+static bool base_writer_flush(BaseWriter *w, const bool more)
+{
+	const int n = w->n_kept;
+
+	if (w->running) {
+		thread_join(w->thread);
+		w->running = false;
+	}
+	w->n_kept = 0;
+	if (!w->ok || n == 0) return w->ok;
+	if (more && options.n_task > 1) {
+		if (w->writing == NULL) w->writing = (Game*) malloc(WRITER_KEPT * sizeof *w->writing);
+		if (w->writing) {
+			Game *game = w->kept;
+			w->kept = w->writing;
+			w->writing = game;
+			w->n_writing = n;
+			w->running = thread_create(&w->thread, base_writer_run, w);
+			if (w->running) return true;
+			w->writing = w->kept;
+			w->kept = game;
+		}
+	}
+	return base_writer_add_games(w, w->kept, n) == n;
+}
+
+/** @brief Take games of the file into the file being written (see base_read_games). */
+static int base_writer_take(void *to, const Game *game, const int n)
+{
+	return base_writer_add_games((BaseWriter*) to, game, n);
 }
 
 /**
@@ -1146,11 +1727,14 @@ static bool base_writer_copy_wthor(BaseWriter *w, FILE *f)
 void base_writer_abort(BaseWriter *w)
 {
 	if (w == NULL) return;
+	if (w->running) thread_join(w->thread);
 	if (w->f) {
 		fclose(w->f);
 		remove(w->tmp_file);
 	}
 	wthor_free(&w->wthor);
+	free(w->kept);
+	free(w->writing);
 	free(w);
 }
 
@@ -1176,12 +1760,12 @@ BaseWriter* base_writer_open(const char *file)
 	strcpy(w->file, file);
 	sprintf(w->tmp_file, "%s.writing%s", file, file + l - 4); // (the same extension: the same format)
 	strcpy(ext, file + l - 4); string_to_lowercase(ext);
-	if (strcmp(ext, ".txt") == 0) w->save = game_export_text;
-	else if (strcmp(ext, ".ggf") == 0) w->save = game_export_ggf;
-	else if (strcmp(ext, ".sgf") == 0) w->save = game_export_sgf;
-	else if (strcmp(ext, ".pgn") == 0) w->save = game_export_pgn;
-	else if (strcmp(ext, ".edx") == 0) w->save = game_write;
-	else if (strcmp(ext, ".wtb") == 0) is_wthor = true;
+	if (strcmp(ext, ".txt") == 0) w->put = game_put_text;
+	else if (strcmp(ext, ".ggf") == 0) w->put = game_put_ggf;
+	else if (strcmp(ext, ".sgf") == 0) w->put = game_put_sgf;
+	else if (strcmp(ext, ".pgn") == 0) w->put = game_put_pgn;
+	else if (strcmp(ext, ".edx") == 0) w->form = BASE_WRITER_EDX;
+	else if (strcmp(ext, ".wtb") == 0) { w->form = BASE_WRITER_WTHOR; is_wthor = true; }
 	else {
 		warn("Unknown game format extension: %s\n", ext);
 		base_writer_abort(w);
@@ -1201,7 +1785,7 @@ BaseWriter* base_writer_open(const char *file)
 			return NULL;
 		}
 	}
-	w->f = fopen(w->tmp_file, (is_wthor || w->save == game_write) ? "wb" : "w");
+	w->f = fopen(w->tmp_file, "wb");
 	if (w->f == NULL) {
 		warn("Cannot open file %s\n", w->tmp_file);
 		base_writer_abort(w);
@@ -1240,16 +1824,16 @@ BaseWriter* base_writer_open(const char *file)
 bool base_writer_close(BaseWriter *w)
 {
 	char path[FILENAME_MAX + 16];
-	bool ok = w->ok;
+	bool ok = base_writer_flush(w, false) && w->ok;
 
-	if (ok && w->save == NULL) {
+	if (ok && w->form == BASE_WRITER_WTHOR) {
 		wthor_header_set_kept(&w->wthor.header, (unsigned int) w->n_games); // (the year and depth of the file, if any)
 		if (fseek(w->f, 0, SEEK_SET) != 0 || !wthor_header_write(&w->wthor.header, w->f)) ok = false;
 	}
 	if (ferror(w->f)) ok = false;
 	if (fclose(w->f) != 0) ok = false;
 	w->f = NULL;
-	if (ok && w->save == NULL) { // the players first: their list only grows, so it also suits the games that are there
+	if (ok && w->form == BASE_WRITER_WTHOR) { // the players first: their list only grows, so it also suits the games that are there
 		char tmp_path[FILENAME_MAX + 32];
 
 		ok = wthor_companion_path(w->file, "WTHOR.JOU", path, sizeof path);
@@ -1265,6 +1849,8 @@ bool base_writer_close(BaseWriter *w)
 		remove(w->tmp_file);
 	}
 	wthor_free(&w->wthor);
+	free(w->kept);
+	free(w->writing);
 	free(w);
 	return ok;
 }
@@ -1320,6 +1906,60 @@ static FILE* base_problem_open(const int n_empties, const char *problem)
 	return f;
 }
 
+enum { POSITIONS_PIECE = 1024, POSITIONS_PARTS = 128, POSITIONS_LINE = 128 };
+
+/** What the threads that write the positions of games to the memory share. */
+typedef struct BasePositions {
+	const Base *base;
+	int first;                 /**< first game */
+	int n_empties;
+	char* (*write)(const Board*, const int, char*);
+	char *text;
+	int size[POSITIONS_PARTS]; /**< characters of each piece */
+} BasePositions;
+
+static void base_positions_run(void *v, const int p)
+{
+	BasePositions *b = (BasePositions*) v;
+	char *const start = b->text + (size_t) p * POSITIONS_PIECE * POSITIONS_LINE, *s = start;
+	int i, player;
+	Board board;
+
+	for (i = b->first + p * POSITIONS_PIECE; i < MIN(b->base->n_games, b->first + (p + 1) * POSITIONS_PIECE); ++i) {
+		if (!game_get_board_at_empties(b->base->game + i, b->n_empties, &board, &player)) continue;
+		b->write(&board, player, s);
+		s += strlen(s);
+		*s++ = '\n';
+	}
+	b->size[p] = (int) (s - start);
+}
+
+/**
+ * @brief Write a position of each game, a line each: write(board, player, room) makes the line (the threads make them, the calling one
+ * writes them in their order).
+ */
+static void base_write_positions(const Base *base, const int n_empties, const char *problem, char* (*write)(const Board*, const int, char*))
+{
+	const int n_pieces = options.n_task > 1 ? MIN(4 * options.n_task, POSITIONS_PARTS) : 1;
+	BasePositions b;
+	int n, p;
+	FILE *f = base_problem_open(n_empties, problem);
+
+	if (f == NULL) return;
+	b.base = base;
+	b.n_empties = n_empties;
+	b.write = write;
+	b.text = (char*) malloc((size_t) n_pieces * POSITIONS_PIECE * POSITIONS_LINE);
+	if (b.text == NULL) fatal_error("Allocation error\n");
+	for (b.first = 0; b.first < base->n_games; b.first += n_pieces * POSITIONS_PIECE) {
+		n = MIN(n_pieces, (base->n_games - b.first + POSITIONS_PIECE - 1) / POSITIONS_PIECE);
+		run_each(n, options.n_task, base_positions_run, &b);
+		for (p = 0; p < n; ++p) fwrite(b.text + (size_t) p * POSITIONS_PIECE * POSITIONS_LINE, 1, b.size[p], f);
+	}
+	free(b.text);
+	fclose(f);
+}
+
 /**
  * @brief Convert a game database to a set of problems.
  *
@@ -1329,23 +1969,7 @@ static FILE* base_problem_open(const int n_empties, const char *problem)
  */
 void base_to_problem(Base *base, const int n_empties, const char *problem)
 {
-	int i;
-	Board board;
-	char s[80];
-	FILE *f;
-
-	f = base_problem_open(n_empties, problem);
-	if (f == NULL) return;
-
-	for (i = 0; i < base->n_games; ++i) {
-		int player;
-		if (game_get_board_at_empties(base->game + i, n_empties, &board, &player)) {
-			board_to_string(&board, player, s);
-			fprintf(f, "%s\n", s);
-		}
-	}
-
-	fclose(f);
+	base_write_positions(base, n_empties, problem, board_to_string);
 }
 
 /**
@@ -1357,22 +1981,7 @@ void base_to_problem(Base *base, const int n_empties, const char *problem)
  */
 void base_to_FEN(Base *base, const int n_empties, const char *problem)
 {
-	int i;
-	Board board;
-	FILE *f;
-
-	f = base_problem_open(n_empties, problem);
-	if (f == NULL) return;
-
-	for (i = 0; i < base->n_games; ++i) {
-		int player;
-		if (game_get_board_at_empties(base->game + i, n_empties, &board, &player)) {
-			board_print_FEN(&board, player, f);
-			putc('\n', f);
-		}
-	}
-
-	fclose(f);
+	base_write_positions(base, n_empties, problem, board_to_FEN);
 }
 
 /**
@@ -1736,6 +2345,50 @@ bool base_complete_file(const char *file, Search *search)
 	return ok;
 }
 
+/** What the threads that put the positions of games in a set share. */
+typedef struct BaseAdd {
+	const Base *base;
+	KeySet *set;
+	volatile int next;
+} BaseAdd;
+
+enum { ADD_PIECE = 256 };
+
+static void base_add_run(void *v, const int t)
+{
+	BaseAdd *a = (BaseAdd*) v;
+	KeySetBuffer *b = (KeySetBuffer*) malloc(sizeof *b);
+	const Game *game;
+	int first, j;
+
+	(void) t;
+	if (b == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	key_set_buffer_open(b, a->set);
+	while ((first = atomic_add_int(&a->next, ADD_PIECE)) < a->base->n_games) {
+		for (game = a->base->game + first; game < a->base->game + MIN(first + ADD_PIECE, a->base->n_games); ++game) {
+			Board board = game->initial_board;
+			for (j = 0; j < 60 && game->move[j] != NOMOVE; ++j) {
+				if (!game_update_board(&board, game->move[j])) break; // BAD MOVE -> end of game
+				position_set_add(b, &board);
+			}
+		}
+	}
+	key_set_buffer_close(b);
+	free(b);
+}
+
+/** @brief Put the positions of the games (after each move) in a set. */
+static void base_add_positions(const Base *base, KeySet *set)
+{
+	const int n_threads = base->n_games < ADD_PIECE ? 1 : MIN(options.n_task, MAX_THREADS);
+	BaseAdd a;
+
+	a.base = base;
+	a.set = set;
+	a.next = 0;
+	run_each(n_threads, n_threads, base_add_run, &a);
+}
+
 /**
  * @brief Base Compare.
  *
@@ -1747,58 +2400,27 @@ bool base_complete_file(const char *file, Search *search)
 void base_compare(const char *file_1, const char *file_2)
 {
 	Base base_1, base_2;
-	PositionHash hash;
-	Board board;
-	int i, j;
 	long long n_1, n_2, n_2_only;
+	KeySet *set = key_set_new(2);
 
 	base_init(&base_1);
 	base_init(&base_2);
-	n_1 = 0;
-	n_2 = 0;
-	n_2_only = 0;
 
 	base_load(&base_1, file_1);
-	positionhash_init(&hash, options.hash_table_size);
-	for (i = 0; i < base_1.n_games; ++i) {
-		Game *game = base_1.game + i;
-		board = game->initial_board;
-		for (j = 0; j < 60 && game->move[j] != NOMOVE; ++j) {
-			if (!game_update_board(&board, game->move[j])) break; // BAD MOVE -> end of game
-			if (positionhash_append(&hash, &board)) {
-				++n_1;
-			}
-		}
-	}
+	base_add_positions(&base_1, set);
+	n_1 = (long long) key_set_count(set);
 	base_free(&base_1);
 
 	base_load(&base_2, file_2);
-	for (i = 0; i < base_2.n_games; ++i) {
-		Game *game = base_2.game + i;
-		board = game->initial_board;
-		for (j = 0; j < 60 && game->move[j] != NOMOVE; ++j) {
-			if (!game_update_board(&board, game->move[j])) break; // BAD MOVE -> end of game
-			if (positionhash_append(&hash, &board)) {
-				++n_2_only;
-			}
-		}
-	}
+	base_add_positions(&base_2, set);
+	n_2_only = (long long) key_set_count(set) - n_1;
+	key_set_delete(set);
 
-	positionhash_delete(&hash);
-	positionhash_init(&hash, options.hash_table_size);
-	for (i = 0; i < base_2.n_games; ++i) {
-		Game *game = base_2.game + i;
-		board = game->initial_board;
-		for (j = 0; j < 60 && game->move[j] != NOMOVE; ++j) {
-			if (!game_update_board(&board, game->move[j])) break; // BAD MOVE -> end of game
-			if (positionhash_append(&hash, &board)) {
-				++n_2;
-			}
-		}
-	}
+	set = key_set_new(2);
+	base_add_positions(&base_2, set);
+	n_2 = (long long) key_set_count(set);
 	base_free(&base_2);
-
-	positionhash_delete(&hash);
+	key_set_delete(set);
 
 	printf("%s : %lld positions - %lld original positions\n", file_1, n_1, n_1 - (n_2- n_2_only));
 	printf("%s : %lld positions - %lld original positions\n", file_2, n_2, n_2_only);

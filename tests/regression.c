@@ -572,6 +572,83 @@ static int merge_hint_test(void)
 	remove("audit-hint-src.dat");remove("audit-hint-dst.dat");
 	return bad?2:0;
 }
+static unsigned long long any_seed=1234567;
+static int any_number(const int n){any_seed^=any_seed<<13;any_seed^=any_seed>>7;any_seed^=any_seed<<17;return (int)(any_seed%(unsigned)n);}
+/* textfile: text_read() and text_set_ends(): the same as fread and fwrite with a file opened as a text, whatever the ends of line, the lengths, a character 26 */
+static int text_file_test(void)
+{
+	const char *const name="audit-textfile.tmp";
+	static char data[70000],a1[80000],b1[80000],w1[150000],c[150000];
+	int bad=0,n=0,i,k;
+	FILE *f;
+	for(i=0;i<400;++i){
+		const int len=any_number(i%3?600:60000),kind=any_number(4),step=1+any_number(i%2?700:9000);
+		size_t na=0,nb=0,got;
+		for(k=0;k<len;++k)data[k]=kind==0?"\r\n"[any_number(2)]:kind==1?"ab\r\nc"[any_number(5)]:any_number(40)?(char)('a'+any_number(26)):"\r\n"[any_number(2)];
+		if(any_number(3)==0&&len)data[any_number(len)]=26;
+		if(any_number(4)==0&&len)data[len-1]='\r';
+		if(!(f=fopen(name,"wb")))return 2;
+		fwrite(data,1,len,f);fclose(f);
+		if(!(f=fopen(name,"r")))return 2;
+		while((got=fread(a1+na,1,step,f))>0)na+=got;
+		fclose(f);
+		if(!(f=fopen(name,"rb")))return 2;
+		while((got=text_read(b1+nb,step,f))>0){nb+=got;if(got<(size_t)step)break;}
+		bad+=text_read(b1+nb,step,f)!=0;fclose(f);
+		bad+=na!=nb||memcmp(a1,b1,na)!=0;
+		if(!(f=fopen(name,"w")))return 2;
+		fwrite(data,1,len,f);fclose(f);
+		if(!(f=fopen(name,"rb")))return 2;
+		na=fread(w1,1,sizeof w1,f);fclose(f);
+		memcpy(c,data,len);nb=text_set_ends(c,len);
+		bad+=na!=nb||memcmp(w1,c,na)!=0;++n;}
+	remove(name);
+	printf("TEXTFILE %d files, %d wrong: %s\n",n,bad,bad?"FAIL":"PASS");
+	return bad?2:0;
+}
+static int import_pgn_one(Game *g,FILE *f){return game_import_pgn_checked(g,f)?1:0;}
+static int board_order(const void *a,const void *b){const Board *x=(const Board*)a,*y=(const Board*)b;return x->player!=y->player?(x->player<y->player?-1:1):(x->opponent>y->opponent)-(x->opponent<y->opponent);}
+/* basefast: the games of a file: the same with 1, 4 and 12 threads, by blocks or one by one with the parser of a file; the positions counted by several threads */
+static int base_fast_test(void)
+{
+	static const char *const ext[6]={"txt","ggf","sgf","pgn","edx","wtb"};
+	static const int threads[3]={1,4,12};
+	int (*const one[4])(Game*,FILE*)={game_import_text_status,game_import_ggf_checked,game_import_sgf_checked,import_pgn_one};
+	unsigned long long n[3];
+	long long want=0,n_board=0,q;
+	int bad=0,i,j,k;
+	Board *board;
+	Base b,c;
+	Game g;
+	Random r;
+	FILE *f;
+	base_init(&b);random_seed(&r,3);
+	for(i=0;i<30000;++i){game_rand(&g,i%7?60:i%60,&r);sprintf(g.name[0],"p%d",i%500);sprintf(g.name[1],"q%d",i%77);g.hash=game_moves_hash(&g);if(i%5==4)g=b.game[i/2];base_append(&b,&g);}
+	for(k=0;k<6;++k){char name[64];unsigned char *bytes[3];long size[3];const int skip=k==5?16:0;
+		sprintf(name,"audit-basefast.%s",ext[k]);
+		for(j=0;j<3;++j){options.n_task=threads[j];remove(name);remove("WTHOR.JOU");bad+=!base_save(&b,name);
+			if(!(f=fopen(name,"rb")))return 2;
+			fseek(f,0,SEEK_END);size[j]=ftell(f);rewind(f);bytes[j]=(unsigned char*)malloc(size[j]);if(fread(bytes[j],1,size[j],f)!=(size_t)size[j])return 2;
+			fclose(f);
+			if(j)bad+=size[j]!=size[0]||memcmp(bytes[j]+skip,bytes[0]+skip,size[0]-skip);
+			base_init(&c);bad+=!base_load(&c,name)||c.n_games!=b.n_games;
+			if(k<4){i=0;if(!(f=fopen(name,"r")))return 2;while(one[k](&g,f)==1&&i<c.n_games){bad+=!game_equals(&g,c.game+i)||g.hash!=c.game[i].hash;++i;}fclose(f);bad+=i!=c.n_games;}
+			else for(i=0;i<c.n_games;++i)bad+=memcmp(c.game[i].move,b.game[i].move,60)!=0;
+			if(k==4){base_unique(&c);printf("BASEFAST %d games, %d without the same ones\n",b.n_games,c.n_games);bad+=c.n_games>=b.n_games;}
+			base_free(&c);}
+		for(j=0;j<3;++j)free(bytes[j]);
+		remove(name);printf("BASEFAST %s %d wrong\n",ext[k],bad);}
+	remove("WTHOR.JOU");
+	for(j=0;j<3;++j){KeySet *set=key_set_new(2);options.n_task=threads[j];base_add_positions(&b,set);n[j]=key_set_count(set);key_set_delete(set);}
+	board=(Board*)malloc((size_t)b.n_games*60*sizeof *board);
+	for(i=0;i<b.n_games;++i){Board p=b.game[i].initial_board;for(j=0;j<60&&b.game[i].move[j]!=NOMOVE&&game_update_board(&p,b.game[i].move[j]);++j)board_unique(&p,board+n_board++);}
+	qsort(board,(size_t)n_board,sizeof *board,board_order);
+	for(q=0;q<n_board;++q)want+=q==0||!board_equal(board+q,board+q-1);
+	free(board);
+	printf("BASEFAST %llu positions, %lld wanted\n",n[0],want);bad+=n[0]!=(unsigned long long)want||n[1]!=n[0]||n[2]!=n[0];
+	options.n_task=1;base_free(&b);printf("BASEFAST %s\n",bad?"FAIL":"PASS");
+	return bad?2:0;
+}
 #endif
 int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init();edge_stability_init();const char *t=argv[1];
  if(!strcmp(t,"bool")){bool b=false;options_read("book-usage","abcdef");printf("value=%d\n",b);}
@@ -728,6 +805,8 @@ int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init()
 #ifndef BEFORE_38
  else if(!strcmp(t,"bookcounts"))return book_counts_test();
  else if(!strcmp(t,"mergehint"))return merge_hint_test();
+ else if(!strcmp(t,"textfile"))return text_file_test();
+ else if(!strcmp(t,"basefast"))return base_fast_test();
 #endif
  else if(!strcmp(t,"mergefile")){if(copy_cut(FIXTURE,"audit-merge-truncated.dat")<0)return 2;Book d={0};book_init(&d);int ok=book_merge_file(&d,"audit-merge-truncated.dat");printf("MERGE truncated_source accepted=%d destination_nodes=%d\n",ok,d.n_nodes);if(ok||d.n_nodes!=0)return 2;ok=book_merge_file(&d,FIXTURE);printf("MERGE complete_source accepted=%d destination_nodes=%d\n",ok,d.n_nodes);if(!ok||d.n_nodes!=2)return 2;book_free(&d);}
  else if(!strcmp(t,"linkstore")){Position p;Link l;int i,ok;position_init(&p);for(i=0;i<7;++i){l.move=(unsigned char)i;l.score=(signed char)i;position_add_link(&p,&l);}ok=p.n_link==7&&position_links(&p)[6].move==6;{Link keep[3]={{1,1},{3,3},{5,5}};position_set_links(&p,keep,3);}ok=ok&&p.n_link==3&&position_links(&p)[2].move==5;for(i=10;i<13;++i){l.move=(unsigned char)i;l.score=0;position_add_link(&p,&l);}ok=ok&&p.n_link==6&&position_links(&p)[0].move==1&&position_links(&p)[5].move==12;position_free(&p);printf("LINK storage inline/heap ok=%d\n",ok);if(!ok)return 2;}
@@ -817,10 +896,19 @@ int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init()
   FILE *f;OPEN(f,"audit-loop.ini","w");fputs("option-file audit-loop.ini\nmode 9\n",f);fclose(f);options_parse("audit-loop.ini");options_bound();ok=ok&&options.mode==3;remove("audit-loop.ini");
   printf("PARSERS times, coordinates, option-file loop, mode ok=%d\n",ok);if(!ok)return 2;}
  else if(!strcmp(t,"tools")){ /* v4.5.5-nikque.16: opening names, shapes after a pass, the moves of an OBF line */
-  int ok=1;const char *l;ShapeHash sh;BoardCache bc;Board b;unsigned seed=3;int found=0;OBF obf;FILE *f;
+  int ok=1;const char *l;Board b;unsigned seed=3;int found=0;OBF obf;FILE *f;
   l=opening_get_line("tigre centrale");ok=ok&&l&&!strcmp(l,"f5d6c3d3c4f4c5");l=opening_get_line("tigre");ok=ok&&l&&!strcmp(l,"f5d6c3d3c4");
   while(!found){board_init(&b);for(;;){unsigned long long m=board_get_moves(&b);if(!m){Board p=b;board_pass(&p);if(board_get_moves(&p)&&board_count_empties(&b)>3)found=1;break;}int k=(int)((seed=seed*1103515245+12345)>>16);k%=bit_count(m);while(k--)m&=m-1;board_next(&b,first_bit(m),&b);}}
+<<<<<<< HEAD
   {Board p=b;board_pass(&p);shapehash_init(&sh,12);boardcache_init(&bc,12);ok=ok&&count_shape(&sh,&bc,&b,1,false)==(unsigned long long)bit_count(board_get_moves(&p));shapehash_delete(&sh);boardcache_delete(&bc);}
+=======
+  {Board p=b;board_pass(&p);
+#ifdef BEFORE_38
+   ShapeHash sh;BoardCache bc;shapehash_init(&sh,12);boardcache_init(&bc,12);ok=ok&&count_shape(&sh,&bc,&b,1)==(unsigned long long)bit_count(board_get_moves(&p));shapehash_delete(&sh);boardcache_delete(&bc);}
+#else
+   KeySet *now=key_set_of_board(&b),*shape=key_set_new(1);positions_get_next(now,8,NULL,shape);ok=ok&&key_set_count(shape)==(unsigned long long)bit_count(board_get_moves(&p));key_set_delete(now);key_set_delete(shape);}
+#endif
+>>>>>>> d7c5984 (base のコマンドと count・perft を、何本ものスレッドで行う)
   OPEN(f,"audit-moves.obf","w");fputs("---------------------------OX------XO--------------------------- X",f);for(int i=0;i<40;++i)fputs(";f5:+1",f);fputs(";\n",f);fclose(f);
   OPEN(f,"audit-moves.obf","r");memset(&obf,0,sizeof obf);obf_read(&obf,f);fclose(f);ok=ok&&obf.n_moves==MAX_MOVE;obf_free(&obf);remove("audit-moves.obf");
   printf("TOOLS opening names, shapes after a pass, OBF moves ok=%d\n",ok);if(!ok)return 2;}

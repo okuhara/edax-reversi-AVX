@@ -41,6 +41,7 @@ struct Random;
 /* function declarations */
 void board_init(Board*);
 int board_set(Board*, const char*);
+int board_read(Board*, const char*);
 int board_from_FEN(Board*, const char*);
 bool board_lesser(const Board*, const Board*);
 void board_horizontal_mirror(const Board *, Board *);

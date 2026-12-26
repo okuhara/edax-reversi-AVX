@@ -244,7 +244,7 @@ typedef struct BookLoad {
 	Position *part;            /**< positions of the blocks, and their buckets */
 	unsigned int *bucket;
 	int n_owners;              /**< each thread fills its own buckets */
-	BookFlag wrong;
+	RaisedFlag wrong;
 } BookLoad;
 
 #define LOAD_PARTS(n) ((int) ((n) / 65536) + 1)
