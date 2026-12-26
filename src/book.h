@@ -159,7 +159,7 @@ void book_extract_skeleton(Book*, Base*);
 bool book_extract_all(Book*, const char*);
 void book_extract_positions(Book*, const int, const int);
 
-void book_feed_hash(const Book*, Board*, Search*);
+void book_feed_hash(Book*, Board*, Search*);
 
 /** what book deviate, deviate2, deviate3 ... export writes */
 enum { BOOK_EXPORT_LEAF, BOOK_EXPORT_ENDS, BOOK_EXPORT_ALL };

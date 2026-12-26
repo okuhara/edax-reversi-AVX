@@ -3044,10 +3044,11 @@ static void position_feed_hash(const Position *position, const Board *board, con
  * @param book Opening book.
  * @param search Hashtables container.
  * @param is_pv Flag to tell if the position is from the principal variation.
+ * @param left Number of positions that may still be gone through.
  */
-static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv)
+static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv, long long *left)
 {
-	const Position *position = board_probe_end(probe);
+	const Position *position = *left > 0 ? board_probe_end(probe) : NULL;
 
 	if (position) {
 		MoveList movelist;
@@ -3056,6 +3057,7 @@ static void board_feed_hash(const Board *board, const BoardProbe *probe, const B
 		Board next[MAX_MOVE];
 		BoardProbe child[MAX_MOVE];	// (the memory of the positions after all the moves is asked for at the same time)
 
+		--*left;
 		position_get_moves(position, board, &movelist);
 		foreach_move(m, movelist) {
 			if (move == NOMOVE) move = m->x;
@@ -3066,11 +3068,97 @@ static void board_feed_hash(const Board *board, const BoardProbe *probe, const B
 		}
 		while (i > 0) board_probe_fetch(child + --i);
 		foreach_move(m, movelist) {
-			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value);
+			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value, left);
 			++i;
 		}
-		position_feed_hash(position, board, move, is_pv, search);
+		if (*left > 0) position_feed_hash(position, board, move, is_pv, search);
 	}
+}
+
+static bool book_visit_init(Book*);
+static void book_visit_free(Book*);
+
+/** A position found by book_feed_hash_nearest */
+typedef struct FeedItem {
+	Board board;
+	const Position *position;
+	int move;
+	bool is_pv;
+} FeedItem;
+
+typedef struct FeedList {
+	Book *book;
+	unsigned char *seen_pv;    /**< (as the visit marks of the book, for the positions of the principal variation) */
+	FeedItem *item;
+	size_t n, size;
+} FeedList;
+
+/** @brief Add the position of a board to the list, if it is in the book and not in the list. */
+static void feed_list_add(FeedList *f, const Board *b, const bool is_pv)
+{
+	Board unique;
+	const unsigned char bit = (unsigned char) (1 << board_unique(b, &unique));	// (another one for each symmetry of a position)
+	const Position *position = position_array_probe(book_array(f->book, &unique), &unique);
+	unsigned char *seen, *pv;
+
+	if (position == NULL) return;
+	seen = book_visit(f->book, position);
+	pv = f->seen_pv + (seen - f->book->visit);
+	if ((*seen & bit) && (!is_pv || (*pv & bit))) return;
+	if (f->n == f->size) {
+		const size_t size = f->size + f->size / 2 + 4096;
+		FeedItem *item = (FeedItem*) realloc(f->item, size * sizeof *item);
+		if (item == NULL) return; // (the positions found so far are stored)
+		f->item = item;
+		f->size = size;
+	}
+	*seen |= bit;
+	if (is_pv) *pv |= bit;
+	f->item[f->n].board = *b;
+	f->item[f->n].position = position;
+	f->item[f->n].move = NOMOVE;
+	f->item[f->n++].is_pv = is_pv;
+}
+
+/**
+ * @brief Feed hash from a position of a large book: the positions nearest to it, as many as the hash table has entries.
+ *
+ * The positions are found ply by ply, each board once, and stored from the last one to the first one: the table keeps the
+ * nearest ones.
+ *
+ * @param book Opening book.
+ * @param board Position to start from.
+ * @param search HashTables container.
+ */
+static void book_feed_hash_nearest(Book *book, const Board *board, Search *search)
+{
+	const size_t most = search->hash_table.n_hash;
+	FeedList f;
+	size_t i;
+
+	memset(&f, 0, sizeof f);
+	f.book = book;
+	f.seen_pv = book_visit_init(book) ? (unsigned char*) calloc((size_t) book->n_nodes + 1, 1) : NULL;
+	if (f.seen_pv) {
+		feed_list_add(&f, board, true);
+		for (i = 0; i < f.n; ++i) {
+			const FeedItem it = f.item[i];
+			MoveList movelist;
+			Move *m;
+			position_get_moves(it.position, &it.board, &movelist);
+			foreach_move(m, movelist) {
+				Board next = it.board;
+				if (f.item[i].move == NOMOVE) f.item[i].move = m->x;
+				if (f.n >= most) break;
+				board_update(&next, m);
+				feed_list_add(&f, &next, it.is_pv && m->score == it.position->score.value);
+			}
+		}
+		for (i = f.n; i-- > 0; ) position_feed_hash(f.item[i].position, &f.item[i].board, f.item[i].move, f.item[i].is_pv, search);
+	}
+	free(f.item);
+	free(f.seen_pv);
+	book_visit_free(book);
 }
 
 /**
@@ -10654,16 +10742,21 @@ void book_stats(Book *book)
 /**
  * @brief feed hash table from the opening book.
  *
+ * The lines that lead to the same positions are followed one by one, as long as they are not too many: in a large book they are
+ * (with 19 million positions, this did not end). The positions nearest to the board are then stored.
+ *
  * @param book Opening book.
  * @param board Position to start from.
  * @param search HashTables container.
  */
-void book_feed_hash(const Book *book, Board *board, Search *search)
+void book_feed_hash(Book *book, Board *board, Search *search)
 {
+	long long left = 8000000; // (a few seconds)
 	BoardProbe probe;
 
 	board_probe_start(&probe, book, board);
-	board_feed_hash(board, &probe, book, search, true);
+	board_feed_hash(board, &probe, book, search, true, &left);
+	if (left <= 0) book_feed_hash_nearest(book, board, search);
 }
 
 /*
