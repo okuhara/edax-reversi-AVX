@@ -418,7 +418,6 @@ static int case_after_37(const char *t)
   for(int i=0;i<n;++i){HashData d;found+=hash_get_from_board(&s.hash_table,near_board+i,&d);}
   printf("FEEDMEMORY book usable=%d; %d of the %d nearest positions are in the hash table (%llu entries)\n",usable,found,n,(unsigned long long)s.hash_table.n_hash);
   book_free(&k);search_free(&s);if(!usable||n<30||found*20<n*19)return 2;}
-#endif
  /* GGS: a match that goes on after a new connection (no "+ match" line before its board), with moves that do not lead to its board */
  else if(!strcmp(t,"ggsjoin")){
   init_engine(1);options.can_ponder=false;UI *ui=ui_new();play_init(ui->play,&ui->book);play_init(ui->play+1,&ui->book);play_new(ui->play);play_new(ui->play+1);
@@ -430,6 +429,7 @@ static int case_after_37(const char *t)
   const bool same=board_equal(&e,&ui->play->board)&&ui->play->player==WHITE,known=c->is_playing&&!strcmp(c->playing_id,".12")&&c->match_on->match_type->is_rand;
   printf("GGSJOIN the board of GGS is played=%d; the match is known=%d (playing \"%s\")\n",same,known,c->playing_id);
   play_free(ui->play);play_free(ui->play+1);free(c);ui_delete(ui);if(!same||!known)return 2;}
+#endif
  /* Cassio: a position that must pass, found again in the hash table; a search stopped at once gives no result of the position before */
  else if(!strcmp(t,"cassiopass")){
   init_engine(1);Engine *e=calloc(1,sizeof *e);e->search=engine_create_search();int n=0;
