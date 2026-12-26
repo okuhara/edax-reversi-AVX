@@ -30,6 +30,7 @@ typedef struct KeySetPart {
 
 typedef struct KeySet {
 	int words;               /**< numbers of a key: 1 to 3 */
+	RaisedFlag failed;       /**< some keys could not be kept: not enough memory */
 	KeySetPart part[KEY_SET_PARTS];
 } KeySet;
 
@@ -40,14 +41,16 @@ typedef struct KeySetBuffer {
 	unsigned char n[KEY_SET_PARTS];
 } KeySetBuffer;
 
-/** @brief Make an empty set of keys of 1 to 3 numbers. */
+/** @brief Make an empty set of keys of 1 to 3 numbers. @return NULL if the memory cannot be allocated. */
 static KeySet* key_set_new(const int words)
 {
 	KeySet *set = (KeySet*) calloc(1, sizeof *set);
-	if (set == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
-	set->words = words;
+	if (set) set->words = words;
 	return set;
 }
+
+/** @return true if the set could not be made, or does not hold all its keys. */
+static inline bool key_set_failed(const KeySet *set) { return set == NULL || flag_is_set(&set->failed); }
 
 static void key_set_delete(KeySet *set)
 {
@@ -102,14 +105,14 @@ static inline unsigned int key_set_put(unsigned long long *key, const unsigned i
 	return 1;
 }
 
-/** @brief Make a table larger (a small step: from 3 to 4 fifths of the places are used). */
-static void key_set_grow(KeySetPart *p, const int words)
+/** @brief Make a table larger (a small step: from 3 to 4 fifths of the places are used). @return false if the memory cannot be allocated. */
+static bool key_set_grow(KeySetPart *p, const int words)
 {
 	const unsigned int size = p->size + p->size / 3 + 64;
 	unsigned long long *key = (unsigned long long*) calloc(size, words * sizeof *key);
 	unsigned int s;
 
-	if (key == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	if (key == NULL) return false;
 	for (s = 0; s < p->size; ++s) {
 		const unsigned long long *k = p->key + (size_t) s * words;
 		if (!key_set_is_free(k, words)) key_set_put(key, size, words, k, key_set_hash(k, words));
@@ -117,6 +120,7 @@ static void key_set_grow(KeySetPart *p, const int words)
 	free(p->key);
 	p->key = key;
 	p->size = size;
+	return true;
 }
 
 /** @brief Put in a set keys that a thread kept aside for a table. */
@@ -127,18 +131,22 @@ static void key_set_add(KeySet *set, const int i, const unsigned long long *k, c
 	int j;
 
 	short_lock(&p->busy);
-	while ((p->n + n) * 5ULL >= p->size * 4ULL) key_set_grow(p, words);
+	while ((p->n + n) * 5ULL >= p->size * 4ULL) {
+		if (!key_set_grow(p, words)) { flag_set(&set->failed); short_unlock(&p->busy); return; }
+	}
 	for (j = 0; j < n; ++j) PREFETCH(p->key + (size_t) key_set_place(h[j], p->size) * words);
 	for (j = 0; j < n; ++j) p->n += key_set_put(p->key, p->size, words, k + j * words, h[j]);
 	short_unlock(&p->busy);
 }
 
-static void key_set_buffer_open(KeySetBuffer *b, KeySet *set)
+/** @return false if the memory cannot be allocated (the set is then marked as failed; the buffer is not to be used, nor closed). */
+static bool key_set_buffer_open(KeySetBuffer *b, KeySet *set)
 {
 	b->set = set;
 	b->room = (struct KeySetRoom*) malloc(KEY_SET_PARTS * sizeof *b->room);
-	if (b->room == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
+	if (b->room == NULL) { flag_set(&set->failed); return false; }
 	memset(b->n, 0, sizeof b->n);
+	return true;
 }
 
 /** @brief Put in the set the keys that are still aside. */

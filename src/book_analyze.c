@@ -3345,7 +3345,7 @@ static void ba_lines_run(void *v, const int p)
  */
 static long long ba_write_lines(FILE *f, const long long n, const size_t most, size_t (*line)(const void*, const long long, char*), const void *data)
 {
-	const int n_pieces = (int) MAX(1LL, MIN((n + BA_LINES_PIECE - 1) / BA_LINES_PIECE, book_walk_threads() * 4LL));
+	int n_pieces = (int) MAX(1LL, MIN((n + BA_LINES_PIECE - 1) / BA_LINES_PIECE, book_walk_threads() * 4LL));
 	BaLines l;
 	int used, p;
 
@@ -3353,7 +3353,7 @@ static long long ba_write_lines(FILE *f, const long long n, const size_t most, s
 	l.data = data;
 	l.most = most;
 	l.size = (size_t*) malloc(n_pieces * sizeof *l.size);
-	l.text = (char*) malloc((size_t) n_pieces * BA_LINES_PIECE * most);
+	while ((l.text = (char*) malloc((size_t) n_pieces * BA_LINES_PIECE * most)) == NULL && n_pieces > 1) n_pieces /= 2; // (less memory: fewer lines at a time)
 	l.first = 0;
 	while (l.size && l.text && l.first < n) {
 		l.n = MIN(n - l.first, (long long) n_pieces * BA_LINES_PIECE);
@@ -3486,6 +3486,7 @@ long long book_deviate_export(Book *book, const Board *board, const char *line, 
 		x.q = w.q;
 		x.ref = order.v;
 		written = ba_write_lines(f, n, x.n_line + 1024 + 2, ba_export_line, &x);
+		if (written != n) ok = false; // (not enough memory for the text of the lines, or the disk is full)
 	}
 	ok = book_text_commit(f, tmp, file, ok); // (the former file is kept if this one is not complete)
 	f = NULL;

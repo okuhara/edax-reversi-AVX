@@ -5406,7 +5406,7 @@ static int book_parallel_with(Book *book, void (*run)(BookTask*), BookTask *task
 			relax(++n_wait <= 20 ? 1 : 50); // the scan of a small book is over at once
 			finished = true;
 			for (i = 0; i < n; ++i) { done += book_task_done(task + i); if (!book_task_is_finished(task + i)) finished = false; }
-			if (!finished && book_progress_due(&next)) bprint("%s...%lld/%u positions checked\r", progress, done, book->n_nodes);
+			if (!finished && book_progress_due(&next)) bprint("%s...%lld/%lld positions checked\r", progress, done, book->n_nodes);
 		}
 		for (i = 0; i < n; ++i) if (created[i]) thread_join(thread[i]);
 	} else {
@@ -10262,9 +10262,8 @@ static void check_games_run(void *v, const int t)
 	long long n_illegal = 0;
 	int first, i;
 
-	if (b == NULL) { flag_set(&c->failed); return; }
-	key_set_buffer_open(b, c->set);
-	while ((first = atomic_add_int(&c->next, CHECK_PIECE)) < c->base->n_games) {
+	if (b == NULL || !key_set_buffer_open(b, c->set)) { flag_set(&c->failed); free(b); return; }
+	while (!flag_is_set(&c->set->failed) && (first = atomic_add_int(&c->next, CHECK_PIECE)) < c->base->n_games) {
 		for (i = first; i < MIN(first + CHECK_PIECE, c->base->n_games); ++i) if (!book_check_game(c, b, c->even + t, i)) ++n_illegal;
 	}
 	key_set_buffer_close(b);
@@ -10349,14 +10348,15 @@ void book_check_base(Book *book, const Base *base)
 	c->book = book;
 	c->base = base;
 	c->set = key_set_new(3);
-	book_run_each(n_threads, check_games_run, c);
+	if (c->set) book_run_each(n_threads, check_games_run, c);
+	if (key_set_failed(c->set)) flag_set(&c->failed);
 	for (k = 0; k < (long long) c->n_illegal; ++k) warn("illegal move in game");
-	book_run_each(KEY_SET_PARTS, check_part_run, c);
+	if (!flag_is_set(&c->failed)) book_run_each(KEY_SET_PARTS, check_part_run, c);
 	key_set_delete(c->set);
 	missing = (long long) c->missing; good = (long long) c->good; bad = (long long) c->bad;
 
 	for (t = 0; t < n_threads; ++t) n += c->even[t].n;
-	all = (PlayedEven*) malloc((size_t) (n + 1) * sizeof *all);
+	all = flag_is_set(&c->failed) ? NULL : (PlayedEven*) malloc((size_t) (n + 1) * sizeof *all);
 	if (all == NULL) flag_set(&c->failed);
 	else {
 		for (n = t = 0; t < n_threads; ++t) if (c->even[t].n) {
@@ -10368,9 +10368,13 @@ void book_check_base(Book *book, const Base *base)
 		for (k = 0; k < n; ++k) if (movehash_append(&hash, &all[k].board, all[k].x)) check_count(book_probe(book, &all[k].board), &all[k].board, all[k].x, &missing, &good, &bad);
 		movehash_delete(&hash);
 	}
-	if (flag_is_set(&c->failed)) error("not enough memory to check all the games\n");
 	free(all);
 	for (t = 0; t < MAX_THREADS; ++t) free(c->even[t].item);
+	if (flag_is_set(&c->failed)) { // (the book is as before; up to v4.5.5-nikque.37 the program ended, and a book not saved yet was lost)
+		error("not enough memory to check the games\n");
+		free(c);
+		return;
+	}
 	free(c);
 	bprint("Positions : %llu missing, %llu good, %llu bad (%.2f%% bad)\n", (unsigned long long) missing, (unsigned long long) good, (unsigned long long) bad, bad + good ? (100.0 * bad)/(bad + good) : 0.0); // (no move found in the book: 0%, not 0/0)
 }

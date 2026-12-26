@@ -872,6 +872,7 @@ typedef struct NextPositions {
 	int size;                  /**< 8 or 6 */
 	bool count_pass;
 	volatile int todo;
+	RaisedFlag failed;         /**< not enough memory */
 } NextPositions;
 
 static void next_positions_run(void *v, const int t)
@@ -879,15 +880,15 @@ static void next_positions_run(void *v, const int t)
 	NextPositions *p = (NextPositions*) v;
 	KeySetBuffer *b = (KeySetBuffer*) malloc(2 * sizeof *b);
 	Board next[MAX_NEXT];
-	bool passed;
+	bool passed, of_next, of_shape;
 	unsigned int k;
 	int i, j, n;
 
 	(void) t;
-	if (b == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
-	if (p->next) key_set_buffer_open(b, p->next);
-	if (p->shape) key_set_buffer_open(b + 1, p->shape);
-	while ((i = atomic_add_int(&p->todo, 1)) < KEY_SET_PARTS) {
+	of_next = b && p->next && key_set_buffer_open(b, p->next);
+	of_shape = b && p->shape && key_set_buffer_open(b + 1, p->shape);
+	if (of_next != (p->next != NULL) || of_shape != (p->shape != NULL)) flag_set(&p->failed);
+	while (!flag_is_set(&p->failed) && (i = atomic_add_int(&p->todo, 1)) < KEY_SET_PARTS) {
 		const KeySetPart *part = p->now->part + i;
 		for (k = 0; k < part->size; ++k) {
 			Board board;
@@ -908,8 +909,8 @@ static void next_positions_run(void *v, const int t)
 			}
 		}
 	}
-	if (p->next) key_set_buffer_close(b);
-	if (p->shape) key_set_buffer_close(b + 1);
+	if (of_next) key_set_buffer_close(b);
+	if (of_shape) key_set_buffer_close(b + 1);
 	free(b);
 }
 
@@ -920,8 +921,9 @@ static void next_positions_run(void *v, const int t)
  * @param size 8 or 6.
  * @param next Set to fill with the positions (NULL: they are not kept).
  * @param shape Set to fill with their shapes (NULL: they are not kept).
+ * @return false if the memory cannot be allocated.
  */
-static void positions_get_next(const KeySet *now, const int size, const bool count_pass, KeySet *next, KeySet *shape)
+static bool positions_get_next(const KeySet *now, const int size, const bool count_pass, KeySet *next, KeySet *shape)
 {
 	const int n_threads = key_set_count(now) < 4096 ? 1 : MIN(options.n_task, MAX_THREADS);
 	NextPositions p;
@@ -932,20 +934,23 @@ static void positions_get_next(const KeySet *now, const int size, const bool cou
 	p.size = size;
 	p.count_pass = count_pass;
 	p.todo = 0;
+	p.failed.set = 0;
 	run_each(n_threads, n_threads, next_positions_run, &p);
+	return !flag_is_set(&p.failed) && !(next && key_set_failed(next)) && !(shape && key_set_failed(shape));
 }
 
-/** @return a set with a position. */
+/** @return a set with a position (NULL: the memory cannot be allocated). */
 static KeySet* key_set_of_board(const Board *board)
 {
 	KeySet *set = key_set_new(2);
 	KeySetBuffer *b = (KeySetBuffer*) malloc(sizeof *b);
 
-	if (b == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
-	key_set_buffer_open(b, set);
-	position_set_add(b, board);
-	key_set_buffer_close(b);
+	if (set && b && key_set_buffer_open(b, set)) {
+		position_set_add(b, board);
+		key_set_buffer_close(b);
+	} else if (set) flag_set(&set->failed);
 	free(b);
+	if (set && key_set_failed(set)) { key_set_delete(set); set = NULL; }
 	return set;
 }
 
@@ -961,6 +966,7 @@ void count_positions(const Board *board, const int depth, const bool count_pass,
 	unsigned long long n, c;
 	long long t;
 	KeySet *now, *next;	// the positions after i plies
+	bool ok = true;
 
 	board_print(board, BLACK, stdout);
 	printf("\n %5s       nodes         total            time   speed\n", ply_string(count_pass));
@@ -970,9 +976,10 @@ void count_positions(const Board *board, const int depth, const bool count_pass,
 	now = key_set_of_board(board);
 	for (i = 1; i <= depth; ++i) {
 		t -= real_clock();
-		positions_get_next(now, size, count_pass, next = key_set_new(2), NULL);
+		ok = (next = key_set_new(2)) != NULL && positions_get_next(now, size, count_pass, next, NULL);
 		key_set_delete(now);
 		now = next;
+		if (!ok) break;
 		c += (n = key_set_count(now));
 		t += real_clock();
 		printf("  %2d, %12llu, %12llu, ", ply_value(i, count_pass, 1), n, c);
@@ -981,6 +988,7 @@ void count_positions(const Board *board, const int depth, const bool count_pass,
 	}
 	key_set_delete(now);
 	puts("----------------------------------------------------------");
+	if (!ok) error("not enough memory to count the positions of the next ply\n"); // (up to v4.5.5-nikque.37 the program ended)
 }
 
 /**
@@ -1018,6 +1026,7 @@ void count_shapes(const Board *board, const int depth, const bool count_pass, co
 	unsigned long long n, c;
 	long long t;
 	KeySet *now, *next, *shape;	// now: the positions after i - 1 plies
+	bool ok;
 
 	board_print(board, BLACK, stdout);
 	printf("\n %5s       nodes         total            time   speed\n", ply_string(count_pass));
@@ -1025,17 +1034,19 @@ void count_shapes(const Board *board, const int depth, const bool count_pass, co
 	c = 0;
 	t = 0;
 	now = key_set_of_board(board);
-	for (i = 0; i <= depth; ++i) {
+	ok = now != NULL;
+	for (i = 0; ok && i <= depth; ++i) {
 		t -= real_clock();
 		if (i == 0) n = 1;
 		else { // (the positions after the last ply are not kept: only their shapes are counted)
 			next = i < depth ? key_set_new(2) : NULL;
 			shape = key_set_new(1);
-			positions_get_next(now, size, count_pass, next, shape);
+			ok = shape && (next || i == depth) && positions_get_next(now, size, count_pass, next, shape);
 			key_set_delete(now);
 			now = next;
-			n = key_set_count(shape);
+			n = ok ? key_set_count(shape) : 0;
 			key_set_delete(shape);
+			if (!ok) break;
 		}
 		c += n;
 		t += real_clock();
@@ -1045,6 +1056,7 @@ void count_shapes(const Board *board, const int depth, const bool count_pass, co
 	}
 	key_set_delete(now);
 	puts("----------------------------------------------------------");
+	if (!ok) error("not enough memory to count the shapes of the next ply\n"); // (up to v4.5.5-nikque.37 the program ended)
 }
 
 /**

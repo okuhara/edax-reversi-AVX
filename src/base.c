@@ -2362,9 +2362,8 @@ static void base_add_run(void *v, const int t)
 	int first, j;
 
 	(void) t;
-	if (b == NULL) fatal_error("Cannot allocate the memory to keep the positions.\n");
-	key_set_buffer_open(b, a->set);
-	while ((first = atomic_add_int(&a->next, ADD_PIECE)) < a->base->n_games) {
+	if (b == NULL || !key_set_buffer_open(b, a->set)) { flag_set(&a->set->failed); free(b); return; }
+	while (!flag_is_set(&a->set->failed) && (first = atomic_add_int(&a->next, ADD_PIECE)) < a->base->n_games) {
 		for (game = a->base->game + first; game < a->base->game + MIN(first + ADD_PIECE, a->base->n_games); ++game) {
 			Board board = game->initial_board;
 			for (j = 0; j < 60 && game->move[j] != NOMOVE; ++j) {
@@ -2377,16 +2376,18 @@ static void base_add_run(void *v, const int t)
 	free(b);
 }
 
-/** @brief Put the positions of the games (after each move) in a set. */
-static void base_add_positions(const Base *base, KeySet *set)
+/** @brief Put the positions of the games (after each move) in a set. @return false if the memory cannot be allocated. */
+static bool base_add_positions(const Base *base, KeySet *set)
 {
 	const int n_threads = base->n_games < ADD_PIECE ? 1 : MIN(options.n_task, MAX_THREADS);
 	BaseAdd a;
 
+	if (set == NULL) return false;
 	a.base = base;
 	a.set = set;
 	a.next = 0;
 	run_each(n_threads, n_threads, base_add_run, &a);
+	return !key_set_failed(set);
 }
 
 /**
@@ -2400,27 +2401,36 @@ static void base_add_positions(const Base *base, KeySet *set)
 void base_compare(const char *file_1, const char *file_2)
 {
 	Base base_1, base_2;
-	long long n_1, n_2, n_2_only;
+	long long n_1 = 0, n_2 = 0, n_2_only = 0;
 	KeySet *set = key_set_new(2);
+	bool ok;
 
 	base_init(&base_1);
 	base_init(&base_2);
 
 	base_load(&base_1, file_1);
-	base_add_positions(&base_1, set);
-	n_1 = (long long) key_set_count(set);
+	ok = base_add_positions(&base_1, set);
+	if (ok) n_1 = (long long) key_set_count(set);
 	base_free(&base_1);
 
-	base_load(&base_2, file_2);
-	base_add_positions(&base_2, set);
-	n_2_only = (long long) key_set_count(set) - n_1;
+	if (ok) {
+		base_load(&base_2, file_2);
+		ok = base_add_positions(&base_2, set);
+	}
+	if (ok) n_2_only = (long long) key_set_count(set) - n_1;
 	key_set_delete(set);
 
-	set = key_set_new(2);
-	base_add_positions(&base_2, set);
-	n_2 = (long long) key_set_count(set);
+	if (ok) {
+		set = key_set_new(2);
+		ok = base_add_positions(&base_2, set);
+		if (ok) n_2 = (long long) key_set_count(set);
+		key_set_delete(set);
+	}
 	base_free(&base_2);
-	key_set_delete(set);
+	if (!ok) { // (up to v4.5.5-nikque.37 the program ended)
+		error("not enough memory to compare %s and %s\n", file_1, file_2);
+		return;
+	}
 
 	printf("%s : %lld positions - %lld original positions\n", file_1, n_1, n_1 - (n_2- n_2_only));
 	printf("%s : %lld positions - %lld original positions\n", file_2, n_2, n_2_only);
