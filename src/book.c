@@ -3048,10 +3048,12 @@ static void position_feed_hash(const Position *position, const Board *board, con
  * @param search Hashtables container.
  * @param is_pv Flag to tell if the position is from the principal variation.
  * @param left Number of positions that may still be gone through.
+ * @param depth Number of moves from the first position (a game has 60 moves and fewer passes: in a damaged book, passes that follow
+ * each other may never end).
  */
-static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv, long long *left)
+static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv, long long *left, const int depth)
 {
-	const Position *position = *left > 0 ? board_probe_end(probe) : NULL;
+	const Position *position = *left > 0 && depth < 120 ? board_probe_end(probe) : NULL;
 
 	if (position) {
 		MoveList movelist;
@@ -3071,7 +3073,7 @@ static void board_feed_hash(const Board *board, const BoardProbe *probe, const B
 		}
 		while (i > 0) board_probe_fetch(child + --i);
 		foreach_move(m, movelist) {
-			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value, left);
+			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value, left, depth + 1);
 			++i;
 		}
 		if (*left > 0) position_feed_hash(position, board, move, is_pv, search);
@@ -3123,11 +3125,18 @@ static void feed_list_add(FeedList *f, const Board *b, const bool is_pv)
 	f->item[f->n++].is_pv = is_pv;
 }
 
+/** @brief Change the date of a hash table, so that all its entries are older (hash_feed writes the date 1 when the date is 0). */
+static void hash_new_date(HashTable *hash_table)
+{
+	if (hash_table->date == 0) hash_clear(hash_table);
+	hash_clear(hash_table);
+}
+
 /**
- * @brief Feed hash from a position of a large book: the positions nearest to it, as many as the hash table has entries.
+ * @brief Feed hash from a position of a large book: the positions nearest to it, half as many as the hash table has entries (4 million at most).
  *
  * The positions are found ply by ply, each board once, and stored from the last one to the first one: the table keeps the
- * nearest ones.
+ * nearest ones. They have a new date: they take the places of what the tables already hold first.
  *
  * @param book Opening book.
  * @param board Position to start from.
@@ -3135,13 +3144,15 @@ static void feed_list_add(FeedList *f, const Board *b, const bool is_pv)
  */
 static void book_feed_hash_nearest(Book *book, const Board *board, Search *search)
 {
-	const size_t most = search->hash_table.n_hash;
+	const size_t most = MIN(search->hash_table.n_hash / 2, 4000000); // (few of them take the place of another one; 160 MB)
+	const bool failed = book->failed;
 	FeedList f;
 	size_t i;
 
 	memset(&f, 0, sizeof f);
 	f.book = book;
 	f.seen_pv = book_visit_init(book) ? (unsigned char*) calloc((size_t) book->n_nodes + 1, 1) : NULL;
+	book->failed = failed; // (no memory for the marks: the book itself is as before, and may be learned)
 	if (f.seen_pv) {
 		feed_list_add(&f, board, true);
 		for (i = 0; i < f.n; ++i) {
@@ -3157,6 +3168,8 @@ static void book_feed_hash_nearest(Book *book, const Board *board, Search *searc
 				feed_list_add(&f, &next, it.is_pv && m->score == it.position->score.value);
 			}
 		}
+		hash_new_date(&search->hash_table);
+		hash_new_date(&search->pv_table);
 		for (i = f.n; i-- > 0; ) position_feed_hash(f.item[i].position, &f.item[i].board, f.item[i].move, f.item[i].is_pv, search);
 	}
 	free(f.item);
@@ -10762,7 +10775,7 @@ void book_feed_hash(Book *book, Board *board, Search *search)
 	BoardProbe probe;
 
 	board_probe_start(&probe, book, board);
-	board_feed_hash(board, &probe, book, search, true, &left);
+	board_feed_hash(board, &probe, book, search, true, &left, 0);
 	if (left <= 0) book_feed_hash_nearest(book, board, search);
 }
 
