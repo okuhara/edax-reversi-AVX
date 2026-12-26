@@ -1,3 +1,15 @@
+/* the memory of the program: a piece larger than test_memory is refused (the cases "nomemory", "feedmemory") */
+#include <stdlib.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+static size_t test_memory=(size_t)-1;
+static void *test_malloc(size_t n){return n>test_memory?NULL:malloc(n);}
+static void *test_calloc(size_t n,size_t size){return size&&n>test_memory/size?NULL:calloc(n,size);}
+static void *test_realloc(void *p,size_t n){return n>test_memory?NULL:realloc(p,n);}
+#define malloc(n) test_malloc(n)
+#define calloc(n,size) test_calloc(n,size)
+#define realloc(p,n) test_realloc(p,n)
 #define main edax_original_main
 #include "../src/all.c"
 #undef main
@@ -229,6 +241,18 @@ static void core(int tasks){Search s;init_search(&s,tasks);unsigned long long ch
 #else
 #define record_best_move_of(s,m,a,b,d) record_best_move(s,m,a,b,d,false)
 #endif
+/* a book of every position of the first plies (12822 positions with 7 plies), linked */
+static bool all_moves_book(Book *k,Search *s,const int plies)
+{
+ Board *cur=(Board*)malloc(sizeof(Board)),*next;int n_cur=1,n_next;Position *p;PositionArray *a;
+ book_init(k);k->search=s;board_init(cur);{Position q;position_init(&q);board_unique(cur,&q.board);q.level=18;if(book_add(k,&q)<=0)return false;}
+ for(int ply=1;ply<=plies;++ply){next=(Board*)malloc((size_t)n_cur*MAX_MOVE*sizeof(Board));n_next=0;
+  for(int i=0;i<n_cur;++i){unsigned long long m=board_get_moves(cur+i);int x;foreach_bit(x,m){Board nb,u;Position q;board_next(cur+i,x,&nb);board_unique(&nb,&u);if(book_probe(k,&u))continue;
+   position_init(&q);q.board=u;q.leaf.move=(unsigned char)first_bit(board_get_moves(&u));q.leaf.score=(signed char)(rr()%9-4);q.level=18;if(book_add(k,&q)<=0)return false;next[n_next++]=u;}}
+  free(cur);cur=next;n_cur=n_next;}
+ free(cur);foreach_position(p,a,k)position_link(p,k);
+ book_negamax(k);return true;
+}
 /* a clock that gives the times of a list, then the last one for ever */
 static long long clock_list[4];static int clock_i,clock_n;
 static long long clock_of_list(void){return clock_list[clock_i<clock_n-1?clock_i++:clock_i];}
@@ -362,6 +386,50 @@ static int case_after_37(const char *t)
    search_time_init(&play->search);const long long ms=play->search.time.extra;const bool good=q[k].least<=ms&&ms<=q[k].most;bad+=!good;
    printf("LATECLOCK %d ms left, %d empties: a search of %lld ms at most (%lld to %lld expected)\n",q[k].left,q[k].empties,ms,q[k].least,q[k].most);}
   play_free(play);ui_delete(ui);if(bad)return 2;}
+ /* not enough memory: the command says so and ends, the book in memory and the file written before are kept */
+ else if(!strcmp(t,"nomemory")){
+  Search s;init_search(&s,1);Book k={0};if(!all_moves_book(&k,&s,7))return 2;
+  Board start;board_init(&start);const unsigned nodes=k.n_nodes;Base games;char *e;char text[8]={0};long long n;int told=0;FILE *f=fopen("audit-nomemory.txt","wb");if(!f)return 2;
+  fputs("F5D6C3D3C4F4F6\nF5F6E6F4E3C5C4\n",f);fclose(f);base_init(&games);if(!base_load(&games,"audit-nomemory.txt")||games.n_games!=2)return 2;
+  if(!capture_begin(2))return 2;
+  test_memory=20000;book_check_base(&k,&games);count_positions(&start,3,8);count_shapes(&start,3,8);
+  test_memory=500000;book_check_base(&k,&games);count_positions(&start,3,8);count_shapes(&start,3,8);base_compare("audit-nomemory.txt","audit-nomemory.txt");
+  test_memory=(size_t)-1;e=capture_end();for(const char *c=e;c&&(c=strstr(c,"not enough memory"))!=NULL;++c)++told;free(e);
+  test_memory=1000000;n=book_deviate_export(&k,&start,NULL,3,2,30,"audit-nomemory.txt",BOOK_EXPORT_ALL);test_memory=(size_t)-1;
+  f=fopen("audit-nomemory.txt","rb");if(f){if(fread(text,1,7,f)!=7)text[0]=0;fclose(f);}
+  const bool kept=!strcmp(text,"F5D6C3D");const long long all=book_deviate_export(&k,&start,NULL,3,2,30,"audit-nomemory.txt",BOOK_EXPORT_ALL);
+  printf("NOMEMORY told %d times of 7; book kept=%d; export without memory: %lld lines, the former file kept=%d (with memory: %lld lines)\n",told,k.n_nodes==nodes&&!k.failed,n,kept,all);
+  base_free(&games);book_free(&k);search_free(&s);remove("audit-nomemory.txt");if(told!=7||n!=-1||!kept||all<100)return 2;}
+ /* book feed-hash on a damaged book, where a pass follows a pass without end */
+ else if(!strcmp(t,"feedcycle")){
+  Search s;init_search(&s,1);Book k={0};if(!all_moves_book(&k,&s,3))return 2;
+  Position *r=book_root(&k);Board root=r->board;Link pass={(signed char)r->score.value,PASS};if(position_add_link(r,&pass)==LINK_FAILED)return 2;
+  book_feed_hash(&k,&root,&s);puts("FEEDCYCLE ended");book_free(&k);search_free(&s);}
+#ifndef BEFORE_38
+ /* book feed-hash on a large book: without memory for its marks, the book may still be learned; the nearest positions are in the hash table even if it is full */
+ else if(!strcmp(t,"feedmemory")){
+  Search s;init_search(&s,1);Book k={0};if(!all_moves_book(&k,&s,7))return 2;Board root=book_root(&k)->board;
+  test_memory=1000;book_feed_hash_nearest(&k,&root,&s);test_memory=(size_t)-1;const bool usable=!k.failed;
+  Position full;memset(&full,0,sizeof full);full.level=60;for(int i=0;i<40000;++i){full.board.player=(unsigned long long)rr()<<32|rr();full.board.opponent=((unsigned long long)rr()<<32|rr())&~full.board.player;position_feed_hash(&full,&full.board,NOMOVE,true,&s);}
+  book_feed_hash_nearest(&k,&root,&s);
+  static Board near_board[4096];int n=1,first=0,found=0;near_board[0]=root;
+  for(int ply=0;ply<4;++ply){const int last=n;for(int i=first;i<last;++i){Position *p=book_probe(&k,near_board+i);MoveList l;Move *m;position_get_moves(p,near_board+i,&l);
+   foreach_move(m,l){Board q=near_board[i];int j;board_update(&q,m);if(!book_probe(&k,&q))continue;for(j=0;j<n&&!board_equal(&q,near_board+j);++j);if(j==n&&n<4096)near_board[n++]=q;}}first=last;}
+  for(int i=0;i<n;++i){HashData d;found+=hash_get_from_board(&s.hash_table,near_board+i,&d);}
+  printf("FEEDMEMORY book usable=%d; %d of the %d nearest positions are in the hash table (%llu entries)\n",usable,found,n,(unsigned long long)s.hash_table.n_hash);
+  book_free(&k);search_free(&s);if(!usable||n<30||found*20<n*19)return 2;}
+#endif
+ /* GGS: a match that goes on after a new connection (no "+ match" line before its board), with moves that do not lead to its board */
+ else if(!strcmp(t,"ggsjoin")){
+  init_engine(1);options.can_ponder=false;UI *ui=ui_new();play_init(ui->play,&ui->book);play_init(ui->play+1,&ui->book);play_new(ui->play);play_new(ui->play+1);
+  GGSClient *c=(GGSClient*)calloc(1,sizeof *c);if(!c)return 2;ui->ggs=c;c->me="edax";c->send_failed=true;GGSBoard *g=c->board;g->id=(char*)".12.0";g->player[0].name=(char*)"edax";g->player[1].name=(char*)"opp";g->match_type->is_rand=1;g->match_type->is_synchro=1;
+  g->is_join=true;memset(g->board_init,'-',64);memcpy(g->board_init+27,"O*",2);memcpy(g->board_init+35,"*O",2);memcpy(g->board,g->board_init,64);g->turn_init='*';
+  g->move_list_n=1;g->move_list[0]=0; /* a1: it cannot be played */
+  memcpy(g->board+35,"***",3);g->turn='O'; /* after f5 */
+  ui_ggs_join(ui);Board e;char b[80];sprintf(b,"%.64s O",g->board);board_set(&e,b);
+  const bool same=board_equal(&e,&ui->play->board)&&ui->play->player==WHITE,known=c->is_playing&&!strcmp(c->playing_id,".12")&&c->match_on->match_type->is_rand;
+  printf("GGSJOIN the board of GGS is played=%d; the match is known=%d (playing \"%s\")\n",same,known,c->playing_id);
+  play_free(ui->play);play_free(ui->play+1);free(c);ui_delete(ui);if(!same||!known)return 2;}
  /* Cassio: a position that must pass, found again in the hash table; a search stopped at once gives no result of the position before */
  else if(!strcmp(t,"cassiopass")){
   init_engine(1);Engine *e=calloc(1,sizeof *e);e->search=engine_create_search();int n=0;
