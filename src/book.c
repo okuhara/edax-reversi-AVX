@@ -3052,6 +3052,15 @@ static void position_feed_hash(const Position *position, const Board *board, con
 	if (is_pv) hash_feed(&search->pv_table, board, hash_code, &hash_data);
 }
 
+#define FEED_DEPTH 120	/**< moves of a line followed at most (a game has 60 moves and fewer passes: in a damaged book, passes that follow each other may never end) */
+
+/** What board_feed_hash keeps for each move of a line (about 3 KB: too much for the stack of a thread, in a damaged book). */
+typedef struct FeedFrame {
+	MoveList movelist;
+	Board next[MAX_MOVE];
+	BoardProbe child[MAX_MOVE];	/**< (the memory of the positions after all the moves is asked for at the same time) */
+} FeedFrame;
+
 /**
  * @brief Feed hash from a position.
  *
@@ -3063,23 +3072,23 @@ static void position_feed_hash(const Position *position, const Board *board, con
  * @param search Hashtables container.
  * @param is_pv Flag to tell if the position is from the principal variation.
  * @param left Number of positions that may still be gone through.
- * @param depth Number of moves from the first position (a game has 60 moves and fewer passes: in a damaged book, passes that follow
- * each other may never end).
+ * @param frame FEED_DEPTH frames.
+ * @param depth Number of moves from the first position.
  */
-static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv, long long *left, const int depth)
+static void board_feed_hash(const Board *board, const BoardProbe *probe, const Book *book, Search *search, const bool is_pv, long long *left, FeedFrame *frame, const int depth)
 {
-	const Position *position = *left > 0 && depth < 120 ? board_probe_end(probe) : NULL;
+	const Position *position = *left > 0 && depth < FEED_DEPTH ? board_probe_end(probe) : NULL;
 
 	if (position) {
-		MoveList movelist;
+		MoveList *const movelist = &frame[depth].movelist;
+		Board *const next = frame[depth].next;
+		BoardProbe *const child = frame[depth].child;
 		Move *m;
 		int move = NOMOVE, i = 0;
-		Board next[MAX_MOVE];
-		BoardProbe child[MAX_MOVE];	// (the memory of the positions after all the moves is asked for at the same time)
 
 		--*left;
-		position_get_moves(position, board, &movelist);
-		foreach_move(m, movelist) {
+		position_get_moves(position, board, movelist);
+		foreach_move(m, *movelist) {
 			if (move == NOMOVE) move = m->x;
 			next[i] = *board;
 			board_update(next + i, m);
@@ -3087,8 +3096,8 @@ static void board_feed_hash(const Board *board, const BoardProbe *probe, const B
 			++i;
 		}
 		while (i > 0) board_probe_fetch(child + --i);
-		foreach_move(m, movelist) {
-			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value, left, depth + 1);
+		foreach_move(m, *movelist) {
+			board_feed_hash(next + i, child + i, book, search, is_pv && m->score == position->score.value, left, frame, depth + 1);
 			++i;
 		}
 		if (*left > 0) position_feed_hash(position, board, move, is_pv, search);
@@ -10788,9 +10797,12 @@ void book_feed_hash(Book *book, Board *board, Search *search)
 {
 	long long left = 8000000; // (a few seconds)
 	BoardProbe probe;
+	FeedFrame *frame = (FeedFrame*) malloc(FEED_DEPTH * sizeof *frame);
 
+	if (frame == NULL) { error("cannot allocate the memory to feed the hash table\n"); return; }
 	board_probe_start(&probe, book, board);
-	board_feed_hash(board, &probe, book, search, true, &left, 0);
+	board_feed_hash(board, &probe, book, search, true, &left, frame, 0);
+	free(frame);
 	if (left <= 0) book_feed_hash_nearest(book, board, search);
 }
 
