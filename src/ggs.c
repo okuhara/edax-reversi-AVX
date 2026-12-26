@@ -150,6 +150,7 @@ typedef struct GGSClient {
 	const char *me;             /**< Edax's name on GGS */
 	bool is_playing;            /**< is Edax playing ? */
 	char playing_id[64];        /**< match id of our latest match ("": none); match_on/off also hold the watched matches */
+	bool joined[2];             /**< a board of our latest match came for ui->play[0], ui->play[1] */
 	bool send_failed;           /**< a text could not be sent to its end: nothing follows it */
 	struct {
 		char game[64];          /**< id of the game ("": none) */
@@ -1473,11 +1474,13 @@ static void ui_ggs_join(UI *ui) {
 		snprintf(ui->ggs->playing_id, sizeof ui->ggs->playing_id, "%s", match);
 		ui->ggs->is_playing = true;
 		ui->ggs->match_on.match_type = ui->ggs->board.match_type; // (asked at the end of the match)
+		ui->ggs->joined[0] = ui->ggs->joined[1] = false;
 		ggs_client_send(ui->ggs, "tell /os open 0\n");
 	}
 
 	// non synchro games => play a single match
 	if (!ui->ggs->board.match_type.is_synchro) play = ui->play;
+	ui->ggs->joined[play - ui->play] = true;
 
 	// set board
 	sprintf(buffer, "%s %c", ui->ggs->board.board_init, ui->ggs->board.turn_init);
@@ -1715,6 +1718,7 @@ void ui_loop_ggs(UI *ui) {
 			if (ggs_has_player(client->match_on.player, client->me)) {
 				ggs_printf("[received GGS_MATCH_ON]\n");
 				client->is_playing = true;
+				client->joined[0] = client->joined[1] = false;
 				snprintf(client->playing_id, sizeof client->playing_id, "%s", client->match_on.id);
 				ggs_client_send(client, "tell /os open 0\n" );
 			} else {
@@ -1733,14 +1737,18 @@ void ui_loop_ggs(UI *ui) {
 				play_stop_pondering(ui->play); // (it went on after a match of random games, until the next match)
 				play_stop_pondering(ui->play + 1);
 
-				// store the game in the opening book (standard game only)
-				if (!client->match_off.match_type.is_rand) {
+				if (!client->match_on.match_type.is_rand) {
 					if (client->match_on.match_type.is_synchro) {
-						ggs_printf("[store match #1]\n");
-						play_store(ui->play);
-						ggs_printf("[store match #2]\n");
-						play_store(ui->play + 1);
-					} else {
+						// (after a new connection, only the game that was not over goes on)
+						if (client->joined[0]) {
+							ggs_printf("[store match #1]\n");
+							play_store(ui->play);
+						}
+						if (client->joined[1]) {
+							ggs_printf("[store match #2]\n");
+							play_store(ui->play + 1);
+						}
+					} else if (client->joined[0]) {
 						ggs_printf("[store match]\n");
 						play_store(ui->play);
 					}
