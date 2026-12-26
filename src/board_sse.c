@@ -399,10 +399,11 @@ unsigned long long get_moves(const unsigned long long P, const unsigned long lon
 
 #elif defined(__aarch64__) || defined(_M_ARM64)	// 4 CPU
 
+// Bit reversal lets the same carry trick scan the other horizontal direction. (from neural-reversi)
 unsigned long long get_moves(const unsigned long long P, const unsigned long long O)
 {
 	unsigned long long moves, mO;
-	unsigned long long flip1, flip7, flip9, flip8, pre1, pre7, pre9, pre8;
+	unsigned long long flip1, flip7, flip9, flip8, pre7, pre9, pre8;
 
 	mO = O & 0x7e7e7e7e7e7e7e7eULL;
 	flip7  = mO & (P << 7);       	flip9  = mO & (P << 9);       	flip8  = O & (P << 8);        	flip1  = mO & (P << 1);
@@ -411,12 +412,12 @@ unsigned long long get_moves(const unsigned long long P, const unsigned long lon
 	flip7 |= pre7 & (flip7 << 14);	flip9 |= pre9 & (flip9 << 18);	flip8 |= pre8 & (flip8 << 16);
 	flip7 |= pre7 & (flip7 << 14);	flip9 |= pre9 & (flip9 << 18);	flip8 |= pre8 & (flip8 << 16);
 	moves |= flip7 << 7;          	moves |= flip9 << 9;          	moves |= flip8 << 8;
-	flip7  = mO & (P >> 7);       	flip9  = mO & (P >> 9);       	flip8  = O & (P >> 8);        	flip1  = mO & (P >> 1);
-	flip7 |= mO & (flip7 >> 7);   	flip9 |= mO & (flip9 >> 9);   	flip8 |= O & (flip8 >> 8);    	flip1 |= mO & (flip1 >> 1);
-	pre7 >>= 7;                   	pre9 >>= 9;                   	pre8 >>= 8;                   	pre1 = mO & (mO >> 1);
-	flip7 |= pre7 & (flip7 >> 14);	flip9 |= pre9 & (flip9 >> 18);	flip8 |= pre8 & (flip8 >> 16);	flip1 |= pre1 & (flip1 >> 2);
-	flip7 |= pre7 & (flip7 >> 14);	flip9 |= pre9 & (flip9 >> 18);	flip8 |= pre8 & (flip8 >> 16);	flip1 |= pre1 & (flip1 >> 2);
-	moves |= flip7 >> 7;          	moves |= flip9 >> 9;          	moves |= flip8 >> 8;          	moves |= flip1 >> 1;
+	flip7  = mO & (P >> 7);       	flip9  = mO & (P >> 9);       	flip8  = O & (P >> 8);
+	flip7 |= mO & (flip7 >> 7);   	flip9 |= mO & (flip9 >> 9);   	flip8 |= O & (flip8 >> 8);
+	pre7 >>= 7;                   	pre9 >>= 9;                   	pre8 >>= 8;
+	flip7 |= pre7 & (flip7 >> 14);	flip9 |= pre9 & (flip9 >> 18);	flip8 |= pre8 & (flip8 >> 16);	mO = __rbitll(mO);
+	flip7 |= pre7 & (flip7 >> 14);	flip9 |= pre9 & (flip9 >> 18);	flip8 |= pre8 & (flip8 >> 16);	flip1  = mO & (__rbitll(P) << 1);
+	moves |= flip7 >> 7;          	moves |= flip9 >> 9;          	moves |= flip8 >> 8;          	moves |= __rbitll(mO + flip1);
 
 	return moves & ~(P|O);	// mask with empties
 }
@@ -429,7 +430,7 @@ unsigned long long get_moves(const unsigned long long P, const unsigned long lon
 
 unsigned long long get_moves_sse(unsigned long long P, unsigned long long O)
 {
-	unsigned int	mO, movesL, movesH, flip1, pre1;
+	unsigned int	mO, movesL, movesH, flip1;
 	uint64x1_t	rP, rO;
 	uint64x2_t	PP, OO, MM, flip, pre;
 
@@ -439,12 +440,12 @@ unsigned long long get_moves_sse(unsigned long long P, unsigned long long O)
 	rO = vreinterpret_u64_u8(vrev64_u8(vcreate_u8(O)));           		movesL = mO + flip1;
 	OO = vcombine_u64(vcreate_u64(O), rO);
 
-	flip = vandq_u64(OO, vshlq_n_u64(PP, 8));                     		flip1  = mO & ((unsigned int) P >> 1);
-	flip = vorrq_u64(flip, vandq_u64(OO, vshlq_n_u64(flip, 8)));  		flip1 |= mO & (flip1 >> 1);
-	pre  = vandq_u64(OO, vshlq_n_u64(OO, 8));                     		pre1   = mO & (mO >> 1);
-	flip = vorrq_u64(flip, vandq_u64(pre, vshlq_n_u64(flip, 16)));		flip1 |= pre1 & (flip1 >> 2);
-	flip = vorrq_u64(flip, vandq_u64(pre, vshlq_n_u64(flip, 16)));		flip1 |= pre1 & (flip1 >> 2);
-	MM = vshlq_n_u64(flip, 8);                                    		movesL |= flip1 >> 1;
+	flip = vandq_u64(OO, vshlq_n_u64(PP, 8));                     		mO = __rbit(mO);
+	flip = vorrq_u64(flip, vandq_u64(OO, vshlq_n_u64(flip, 8)));  		flip1 = mO & (__rbit((unsigned int) P) << 1);
+	pre  = vandq_u64(OO, vshlq_n_u64(OO, 8));                     		movesL |= __rbit(mO + flip1);
+	flip = vorrq_u64(flip, vandq_u64(pre, vshlq_n_u64(flip, 16)));
+	flip = vorrq_u64(flip, vandq_u64(pre, vshlq_n_u64(flip, 16)));
+	MM = vshlq_n_u64(flip, 8);
 
 	OO = vandq_u64(OO, vdupq_n_u64(0x7e7e7e7e7e7e7e7e));          		mO = (unsigned int) (O >> 32) & 0x7e7e7e7e;
 	flip = vandq_u64(OO, vshlq_n_u64(PP, 7));                     		flip1  = mO & ((unsigned int) (P >> 32) << 1);
@@ -454,12 +455,12 @@ unsigned long long get_moves_sse(unsigned long long P, unsigned long long O)
 	flip = vorrq_u64(flip, vandq_u64(pre, vshlq_n_u64(flip, 14)));
 	MM = vorrq_u64(MM, vshlq_n_u64(flip, 7));
 
-	flip = vandq_u64(OO, vshrq_n_u64(PP, 7));                     		flip1  = mO & ((unsigned int) (P >> 32) >> 1);
-	flip = vorrq_u64(flip, vandq_u64(OO, vshrq_n_u64(flip, 7)));  		flip1 |= mO & (flip1 >> 1);
-	pre  = vshrq_n_u64(pre, 7);                                   		pre1   = mO & (mO >> 1);
-	flip = vorrq_u64(flip, vandq_u64(pre, vshrq_n_u64(flip, 14)));		flip1 |= pre1 & (flip1 >> 2);
-	flip = vorrq_u64(flip, vandq_u64(pre, vshrq_n_u64(flip, 14)));		flip1 |= pre1 & (flip1 >> 2);
-	MM = vorrq_u64(MM, vshrq_n_u64(flip, 7));                     		movesH |= flip1 >> 1;
+	flip = vandq_u64(OO, vshrq_n_u64(PP, 7));                     		mO = __rbit(mO);
+	flip = vorrq_u64(flip, vandq_u64(OO, vshrq_n_u64(flip, 7)));  		flip1 = mO & (__rbit((unsigned int) (P >> 32)) << 1);
+	pre  = vshrq_n_u64(pre, 7);                                   		movesH |= __rbit(mO + flip1);
+	flip = vorrq_u64(flip, vandq_u64(pre, vshrq_n_u64(flip, 14)));
+	flip = vorrq_u64(flip, vandq_u64(pre, vshrq_n_u64(flip, 14)));
+	MM = vorrq_u64(MM, vshrq_n_u64(flip, 7));
 
 	movesL |= vgetq_lane_u32(vreinterpretq_u32_u64(MM), 0) | bswap_int(vgetq_lane_u32(vreinterpretq_u32_u64(MM), 3));
 	movesH |= vgetq_lane_u32(vreinterpretq_u32_u64(MM), 1) | bswap_int(vgetq_lane_u32(vreinterpretq_u32_u64(MM), 2));
