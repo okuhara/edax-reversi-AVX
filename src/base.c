@@ -1940,23 +1940,36 @@ static void base_positions_run(void *v, const int p)
  */
 static void base_write_positions(const Base *base, const int n_empties, const char *problem, char* (*write)(const Board*, const int, char*))
 {
-	const int n_pieces = options.n_task > 1 ? MIN(4 * options.n_task, POSITIONS_PARTS) : 1;
+	int n_pieces = options.n_task > 1 ? MIN(4 * options.n_task, POSITIONS_PARTS) : 1;
 	BasePositions b;
-	int n, p;
+	int i, n, p, player;
 	FILE *f = base_problem_open(n_empties, problem);
 
 	if (f == NULL) return;
 	b.base = base;
 	b.n_empties = n_empties;
 	b.write = write;
-	b.text = (char*) malloc((size_t) n_pieces * POSITIONS_PIECE * POSITIONS_LINE);
-	if (b.text == NULL) fatal_error("Allocation error\n");
-	for (b.first = 0; b.first < base->n_games; b.first += n_pieces * POSITIONS_PIECE) {
-		n = MIN(n_pieces, (base->n_games - b.first + POSITIONS_PIECE - 1) / POSITIONS_PIECE);
-		run_each(n, options.n_task, base_positions_run, &b);
-		for (p = 0; p < n; ++p) fwrite(b.text + (size_t) p * POSITIONS_PIECE * POSITIONS_LINE, 1, b.size[p], f);
+	for (b.text = NULL; n_pieces > 0; n_pieces >>= 1) {
+		b.text = (char*) malloc((size_t) n_pieces * POSITIONS_PIECE * POSITIONS_LINE);
+		if (b.text != NULL) break;
 	}
-	free(b.text);
+	if (b.text != NULL) {
+		for (b.first = 0; b.first < base->n_games; b.first += n_pieces * POSITIONS_PIECE) {
+			n = MIN(n_pieces, (base->n_games - b.first + POSITIONS_PIECE - 1) / POSITIONS_PIECE);
+			run_each(n, options.n_task, base_positions_run, &b);
+			for (p = 0; p < n; ++p) if (b.size[p]) fwrite(b.text + (size_t) p * POSITIONS_PIECE * POSITIONS_LINE, 1, b.size[p], f);
+		}
+		free(b.text);
+	} else { // not enough memory for a buffer: write one position at a time
+		char line[POSITIONS_LINE];
+		Board board;
+		for (i = 0; i < base->n_games; ++i) {
+			if (!game_get_board_at_empties(base->game + i, n_empties, &board, &player)) continue;
+			write(&board, player, line);
+			fputs(line, f);
+			fputc('\n', f);
+		}
+	}
 	fclose(f);
 }
 

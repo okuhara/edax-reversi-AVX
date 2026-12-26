@@ -210,14 +210,9 @@ static inline int _tzcnt_u64(unsigned long long x) {
 	}
   #endif
 
-#elif defined(__ARM_FEATURE_CLZ)
-  #if __ARM_ACLE >= 110
+#elif defined(__ARM_FEATURE_CLZ) && defined(__ARM_ACLE) && (__ARM_ACLE >= 110)
 	#define	lzcnt_u32(x)	__clz(x)
 	#define	lzcnt_u64(x)	__clzll(x)
-  #else // assuming CLZ will be used
-	#define	lzcnt_u32(x)	__builtin_clz(x)
-	#define	lzcnt_u64(x)	__builtin_clzll(x)
-  #endif
 
 #else
 	// (unsigned int / unsigned long long: up to v4.5.5-nikque.15 an unsigned long, 32 bits on Windows and 32-bit

@@ -895,10 +895,12 @@ static bool ggs_next_match_told(const GGSEvent *event)
 		if (end == NULL) return false; // (this line is still coming)
 		if (strncmp(s, "/os: + match ", 13) == 0) {
 			const char *line = parse_word(s + 13, word, WORD_SIZE);
-			if (strcmp(word, event->playing_id) != 0) while (line < end) {
-				line = parse_word(line, word, WORD_SIZE);
-				if (strcmp(word, event->me) == 0) return true;
-				if (*word == '\0') break;
+			if (line <= end && *word != '\0' && strcmp(word, event->playing_id) != 0) {
+				for (int i = 0; i < 4 && line < end; ++i) {
+					line = parse_word(line, word, WORD_SIZE);
+					if (line > end || *word == '\0') break;
+					if ((i == 1 || i == 3) && strcmp(word, event->me) == 0) return true;
+				}
 			}
 		}
 		s = end + 1;

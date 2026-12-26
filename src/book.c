@@ -415,8 +415,9 @@ static inline void position_put_counts(Position *position, const unsigned int w,
  * @param book Opening book.
  * @param board Unique board.
  * @param n Counts (wins, draws, losses, lines).
+ * @return false if the memory for the table of counts cannot be allocated.
  */
-static void book_counts_put(Book *book, const Board *board, const unsigned int n[4])
+static bool book_counts_put(Book *book, const Board *board, const unsigned int n[4])
 {
 	const unsigned long long code = board_get_hash_code(board);
 	const unsigned int k = counts_table_of(code);
@@ -429,20 +430,28 @@ static void book_counts_put(Book *book, const Board *board, const unsigned int n
 		counts = book->counts;
 		if (counts == NULL) {
 			counts = (BookCounts*) calloc(1, sizeof *counts);
-			if (counts == NULL) fatal_error("cannot allocate the table of counts\n");
+			if (counts == NULL) { short_unlock(&book_counts_new); return false; }
 			atomic_store_pointer((void**) &book->counts, counts);
 		}
 		short_unlock(&book_counts_new);
 	}
 	t = counts->table + k;
 	short_lock(&book_counts_busy[k].busy);
+	if (t->size) {
+		e = counts_find(t, board, code);
+		if (!counts_entry_is_free(e)) {
+			memcpy(e->count, n, sizeof e->count);
+			short_unlock(&book_counts_busy[k].busy);
+			return true;
+		}
+	}
 	if ((unsigned long long) (t->n + 1) * 4 > (unsigned long long) t->size * 3) { // a larger table
 		CountsTable larger;
 		unsigned int i;
 		larger.n = t->n;
 		larger.size = t->size ? 2 * t->size : 16;
 		larger.entry = (CountsEntry*) calloc(larger.size, sizeof *larger.entry);
-		if (larger.entry == NULL) fatal_error("cannot allocate the table of counts\n");
+		if (larger.entry == NULL) { short_unlock(&book_counts_busy[k].busy); return false; }
 		for (i = 0; i < t->size; ++i) {
 			if (!counts_entry_is_free(t->entry + i)) *counts_find(&larger, &t->entry[i].board, board_get_hash_code(&t->entry[i].board)) = t->entry[i];
 		}
@@ -453,6 +462,7 @@ static void book_counts_put(Book *book, const Board *board, const unsigned int n
 	if (counts_entry_is_free(e)) { e->board = *board; ++t->n; }
 	memcpy(e->count, n, sizeof e->count);
 	short_unlock(&book_counts_busy[k].busy);
+	return true;
 }
 
 /**
@@ -556,15 +566,18 @@ static void position_get_counts(const Position *position, const Book *book, Game
  * @param position Position of the book.
  * @param book Opening book.
  * @param n Counts (wins, draws, losses, lines).
+ * @return false if the counts did not fit in the position and the table of counts could not be allocated.
  */
-static void position_set_counts_n(Position *position, Book *book, const unsigned int n[4])
+static bool position_set_counts_n(Position *position, Book *book, const unsigned int n[4])
 {
 	if (n[0] < POSITION_COUNTS_IN_TABLE && n[1] < POSITION_COUNTS_IN_TABLE && n[2] < POSITION_COUNTS_IN_TABLE && n[3] < POSITION_COUNTS_IN_TABLE) {
 		if (position_counts_in_table(position)) book_counts_erase(book, &position->board);
 		position_put_counts(position, n[0], n[1], n[2], n[3]);
+		return true;
 	} else {
-		book_counts_put(book, &position->board, n);
+		if (!book_counts_put(book, &position->board, n)) return false;
 		position_put_counts(position, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE, POSITION_COUNTS_IN_TABLE);
+		return true;
 	}
 }
 
@@ -573,13 +586,14 @@ static void position_set_counts_n(Position *position, Book *book, const unsigned
  * @param position Position of the book.
  * @param book Opening book.
  * @param stat Counts.
+ * @return false if the table of counts could not be allocated.
  */
-static void position_set_counts(Position *position, Book *book, const GameStats *stat)
+static bool position_set_counts(Position *position, Book *book, const GameStats *stat)
 {
 	unsigned int n[4];
 	n[0] = (unsigned int) MIN(UINT_MAX, stat->n_wins); n[1] = (unsigned int) MIN(UINT_MAX, stat->n_draws);
 	n[2] = (unsigned int) MIN(UINT_MAX, stat->n_losses); n[3] = (unsigned int) MIN(UINT_MAX, stat->n_lines);
-	position_set_counts_n(position, book, n);
+	return position_set_counts_n(position, book, n);
 }
 
 /*
@@ -1167,12 +1181,15 @@ typedef struct BookStream {
 static bool book_stream_open(BookStream *s, FILE *f)
 {
 	s->f = f;
-	s->size = BOOK_STREAM_SIZE;
 	s->n = s->pos = 0;
 	s->hash = 0;
 	s->hashed = false;
-	s->buffer = (unsigned char*) malloc(s->size);
-	return s->buffer != NULL;
+	s->buffer = NULL;
+	for (s->size = BOOK_STREAM_SIZE; s->size >= 4096; s->size >>= 1) {
+		s->buffer = (unsigned char*) malloc(s->size);
+		if (s->buffer != NULL) return true;
+	}
+	return false;
 }
 
 static void book_stream_close(BookStream *s)
@@ -1260,11 +1277,6 @@ static const unsigned char* position_decode(Position *position, const unsigned c
 	memcpy(&position->board.player, h, 8);
 	memcpy(&position->board.opponent, h + 8, 8);
 	position->count[0] = position->count[1] = position->count[2] = position->count[3] = 0;
-	if (book) {
-		unsigned int n[4];
-		memcpy(n, h + 16, 16);
-		position_set_counts_n(position, book, n);
-	}
 	{
 		short value, lower, upper;
 		memcpy(&value, h + 32, 2);
@@ -1284,6 +1296,15 @@ static const unsigned char* position_decode(Position *position, const unsigned c
 	// LEVEL[][]), a move that is no square: the book is not loaded (the lists of moves and the tables would be
 	// read or written out of bounds)
 	if (!position_board_is_sound(&position->board) || !position_read_is_sound(n_link, links, &position->leaf, position->level)) return NULL;
+
+	if (book) {
+		unsigned int n[4];
+		memcpy(n, h + 16, 16);
+		if (!position_set_counts_n(position, book, n)) {
+			error("cannot allocate the table of counts\n");
+			return NULL;
+		}
+	}
 
 	position->n_link = 0;
 	if (!position_set_links(position, links, n_link)) {
@@ -2024,10 +2045,14 @@ static int position_negamax(Position *position, Book *book)
 			stat.n_lines += c.n_lines;
 		}
 
-		position_set_counts(position, book, &stat);
-		if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper
-			|| old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
+		if (!position_set_counts(position, book, &stat)) {
+			const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+			if (!position_counts_in_table(position)) position_put_counts(position, (unsigned int) MIN(cap, stat.n_wins), (unsigned int) MIN(cap, stat.n_draws), (unsigned int) MIN(cap, stat.n_losses), (unsigned int) MIN(cap, stat.n_lines));
+			if (!book->failed) error("cannot allocate the table of counts\n");
+			book->failed = true;
+		} else if (old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 			|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) book->need_saving = true;
+		if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper) book->need_saving = true;
 	}
 
 	return position->score.value;
@@ -2054,7 +2079,7 @@ static int position_negamax(Position *position, Book *book)
  * @return true if a saved score or count changed (the book needs saving: the caller tells it, as the threads
  * do not write book->need_saving at the same time).
  */
-static bool position_negamax_compute(Position *position, Book *book, Position **children)
+static bool position_negamax_compute(Position *position, Book *book, Position **children, bool *failed)
 {
 	bool changed = false;
 	GameStats stat = {0,0,0,0}, c;
@@ -2104,10 +2129,13 @@ static bool position_negamax_compute(Position *position, Book *book, Position **
 		stat.n_lines += c.n_lines;
 	}
 
-	position_set_counts(position, book, &stat);
-	if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper
-		|| old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
+	if (!position_set_counts(position, book, &stat)) {
+		const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+		if (!position_counts_in_table(position)) position_put_counts(position, (unsigned int) MIN(cap, stat.n_wins), (unsigned int) MIN(cap, stat.n_draws), (unsigned int) MIN(cap, stat.n_losses), (unsigned int) MIN(cap, stat.n_lines));
+		*failed = true;
+	} else if (old_counts[0] != MIN(UINT_MAX, stat.n_wins) || old_counts[1] != MIN(UINT_MAX, stat.n_draws)
 		|| old_counts[2] != MIN(UINT_MAX, stat.n_losses) || old_counts[3] != MIN(UINT_MAX, stat.n_lines)) changed = true;
+	if (old_value != position->score.value || old_lower != position->score.lower || old_upper != position->score.upper) changed = true;
 	return changed;
 }
 
@@ -2199,7 +2227,7 @@ static void negamax_walk_start(NegamaxWalk *w, Position *root, const unsigned in
  * @param changed Set to true if a score or a count changed.
  * @return false if the walk waits for another walk.
  */
-static bool negamax_walk_step(NegamaxWalk *w, Book *book, bool *changed)
+static bool negamax_walk_step(NegamaxWalk *w, Book *book, bool *changed, bool *failed)
 {
 	const unsigned char done = book->epoch | POSITION_DONE, busy = book->epoch | POSITION_BUSY;
 
@@ -2259,7 +2287,7 @@ static bool negamax_walk_step(NegamaxWalk *w, Book *book, bool *changed)
 			}
 			if (f->own) {
 				for (i = 0; i < f->n; ++i) if (f->children[i] && atomic_load_uchar(&f->children[i]->state) != done) return false;
-				if (position_negamax_compute(position, book, f->children)) *changed = true;
+				if (position_negamax_compute(position, book, f->children, failed)) *changed = true;
 				atomic_store_uchar(&position->state, done);
 			}
 			break;
@@ -2276,6 +2304,7 @@ typedef struct NegamaxWorker {
 	Position *root;
 	int id;
 	bool changed;   /**< a score of a link changed (book->need_saving is set after the threads end) */
+	bool failed;    /**< the table of counts could not be allocated (book->failed is set after the threads end) */
 } NegamaxWorker;
 
 static void* negamax_worker(void *v)
@@ -2296,7 +2325,7 @@ static void* negamax_worker(void *v)
 				n_barren = walk[i].claimed ? 0 : n_barren + 1;
 				negamax_walk_start(walk + i, w->root, id);
 				id += MAX_THREADS;
-			} else if (negamax_walk_step(walk + i, w->book, &w->changed)) {
+			} else if (negamax_walk_step(walk + i, w->book, &w->changed, &w->failed)) {
 				waits = false;
 				works = works || walk[i].claimed;
 			}
@@ -2318,18 +2347,26 @@ static void* negamax_worker(void *v)
 static void book_negamax_position(Position *root, Book *book)
 {
 	NegamaxWorker w[MAX_THREADS];
-	int i, n;
-	book_test_add(book_test_negamaxes);
-	n = book_walk_threads();
+	const int n = book_walk_threads();
+	bool failed = false;
+	int i;
+
 	if (n <= 1) {
 		position_negamax(root, book);
 		return;
 	}
 	for (i = 0; i < n; ++i) {
-		w[i].book = book; w[i].root = root; w[i].id = i; w[i].changed = false;
+		w[i].book = book; w[i].root = root; w[i].id = i; w[i].changed = false; w[i].failed = false;
 	}
 	book_run_workers(negamax_worker, w, sizeof *w, n);
-	for (i = 0; i < n; ++i) if (w[i].changed) book->need_saving = true;
+	for (i = 0; i < n; ++i) {
+		if (w[i].changed) book->need_saving = true;
+		if (w[i].failed) failed = true;
+	}
+	if (failed) {
+		if (!book->failed) error("cannot allocate the table of counts\n");
+		book->failed = true;
+	}
 }
 
 #ifdef BOOK_TEST_SUBTREE_STAT
@@ -5081,7 +5118,7 @@ void book_export(Book *book, const char *file)
 	for (e.first = 0; e.first < e.n_pieces; e.first += EXPORT_PIECES) { // the threads write ranges of buckets to the memory, that go to the file in their order
 		n = (int) MIN((long long) EXPORT_PIECES, e.n_pieces - e.first);
 		book_run_each(n, export_piece, &e);
-		for (i = 0; !flag_is_set(&e.failed) && i < n; ++i) if (fwrite(e.piece[i].text, 1, e.piece[i].n, f) != e.piece[i].n) flag_set(&e.failed);
+		for (i = 0; !flag_is_set(&e.failed) && i < n; ++i) if (e.piece[i].n && fwrite(e.piece[i].text, 1, e.piece[i].n, f) != e.piece[i].n) flag_set(&e.failed);
 		if (flag_is_set(&e.failed)) {
 			error("cannot export book to %s", file);
 			goto book_export_end;
@@ -5211,20 +5248,26 @@ static bool book_save_to(Book *book, const char *file, const bool keep_replaced)
 	r += fwrite(&book->options, sizeof book->options, 1, f);
 	r += fwrite(&book->n_nodes, sizeof book->n_nodes, 1, f);
 
-	if (r == 7 && book->n_nodes >= BOOK_BLOCKS_LEAST && book_walk_threads() > 1) { // (with several threads: the same file)
-		if (!book_write_blocks(book, f)) r = 0;
-	} else if (r == 7) {
-		BookStream stream;
-		if (!book_stream_open(&stream, f)) r = 0;
-		else {
-			foreach_position(p, a, book) {
-				if (!position_write(p, book, &stream)) {
-					r = 0;
-					break;
+	{
+		bool by_blocks = false;
+		if (r == 7 && book->n_nodes >= BOOK_BLOCKS_LEAST && book_walk_threads() > 1) { // (with several threads: the same file)
+			bool oom = false;
+			by_blocks = book_write_blocks(book, f, &oom);
+			if (!by_blocks && (!oom || !book_file_seek(f, BOOK_HEADER_SIZE))) r = 0;
+		}
+		if (r == 7 && !by_blocks) {
+			BookStream stream;
+			if (!book_stream_open(&stream, f)) r = 0;
+			else {
+				foreach_position(p, a, book) {
+					if (!position_write(p, book, &stream)) {
+						r = 0;
+						break;
+					}
 				}
+				if (!book_stream_flush(&stream)) r = 0;
+				book_stream_close(&stream);
 			}
-			if (!book_stream_flush(&stream)) r = 0;
-			book_stream_close(&stream);
 		}
 	}
 	// the data must be on disk before the new file replaces the book
@@ -6683,7 +6726,11 @@ static bool book_fix_unique_boards(Book *book, int *n_fix)
 			} else { // (there is room for it: see above)
 				position_array_append(a, moved + j, position_tag(code), book);
 				++book->n_nodes; ++book->stats.n_nodes;
-				if (in_table) book_counts_put(book, &moved[j].board, counts);
+				if (in_table && !book_counts_put(book, &moved[j].board, counts)) {
+					const unsigned int cap = POSITION_COUNTS_IN_TABLE - 1;
+					position_put_counts(a->positions + a->n - 1, MIN(cap, counts[0]), MIN(cap, counts[1]), MIN(cap, counts[2]), MIN(cap, counts[3]));
+					oom = true;
+				}
 			}
 			++*n_fix;
 		}
@@ -10376,7 +10423,6 @@ void book_check_base(Book *book, const Base *base)
 	const int n_threads = base->n_games < CHECK_PIECE ? 1 : MIN(book_walk_threads(), MAX_THREADS);
 	BookCheck *c = (BookCheck*) calloc(1, sizeof *c);
 	PlayedEven *all = NULL;
-	MoveHash hash;
 	long long missing, good, bad, n = 0, k;
 	int t;
 
@@ -10389,7 +10435,6 @@ void book_check_base(Book *book, const Base *base)
 	if (key_set_failed(c->set)) flag_set(&c->failed);
 	for (k = 0; k < (long long) c->n_illegal; ++k) warn("illegal move in game");
 	if (!flag_is_set(&c->failed)) book_run_each(KEY_SET_PARTS, check_part_run, c);
-	key_set_delete(c->set);
 	missing = (long long) c->missing; good = (long long) c->good; bad = (long long) c->bad;
 
 	for (t = 0; t < n_threads; ++t) n += c->even[t].n;
@@ -10401,10 +10446,20 @@ void book_check_base(Book *book, const Base *base)
 			n += c->even[t].n;
 		}
 		qsort(all, (size_t) n, sizeof *all, played_even_cmp);
-		movehash_init(&hash, 12);
-		for (k = 0; k < n; ++k) if (movehash_append(&hash, &all[k].board, all[k].x)) check_count(book_probe(book, &all[k].board), &all[k].board, all[k].x, &missing, &good, &bad);
-		movehash_delete(&hash);
+		for (k = 0; k < n && !key_set_failed(c->set); ++k) {
+			Board unique;
+			unsigned long long key[3], h;
+			key[2] = (unsigned long long) symmetry(all[k].x, board_unique(&all[k].board, &unique));
+			key[0] = unique.player;
+			key[1] = unique.opponent;
+			h = key_set_hash(key, 3);
+			if (key_set_add(c->set, (int) (h >> 54), key, &h, 1)) {
+				check_count(book_probe(book, &all[k].board), &all[k].board, all[k].x, &missing, &good, &bad);
+			}
+		}
+		if (key_set_failed(c->set)) flag_set(&c->failed);
 	}
+	key_set_delete(c->set);
 	free(all);
 	for (t = 0; t < MAX_THREADS; ++t) free(c->even[t].item);
 	if (flag_is_set(&c->failed)) { // (the book is as before; up to v4.5.5-nikque.37 the program ended, and a book not saved yet was lost)
@@ -10492,13 +10547,22 @@ void book_extract_skeleton(Book *book, Base *base)
 	bprint("%d games extracted   \n", base->n_games);
 }
 
+/** What extract_all keeps for each move of a line (about 3 KB: too much for a small thread stack). */
+typedef struct ExtractFrame {
+	MoveList movelist;
+	Board next[MAX_MOVE];
+	BoardProbe child[MAX_MOVE]; /**< (the memory of the positions after all the moves is asked for at the same time) */
+} ExtractFrame;
+
 /** the walk of book extract all */
 typedef struct ExtractAll {
 	Book *book;
 	BaseWriter *writer;
+	ExtractFrame *frame;       /**< GAME_SIZE frames */
 	Board init;
 	Line pv;
 	Game game;                 /**< the game of the line (its moves up to n_moves) */
+	Game other;                /**< normalized game when the line holds an illegal move */
 	int n_moves;
 	int n_illegal;             /**< the links of a damaged book: the moves of the line that cannot be played */
 	long long n_lines;
@@ -10529,42 +10593,46 @@ static void extract_all_pop(ExtractAll *x, const int n_moves)
  * @param x Walk.
  * @param board Board.
  * @param probe Its place in the book.
+ * @param depth Number of moves from the first position.
  */
-static void extract_all(ExtractAll *x, const Board *board, const BoardProbe *probe)
+static void extract_all(ExtractAll *x, const Board *board, const BoardProbe *probe, const int depth)
 {
 	Position *position;
-	Game other, *game = &x->game;
+	Game *game = &x->game;
 
 	if (!x->ok) return;
-	position = board_probe_end(probe);
+	position = depth < GAME_SIZE ? board_probe_end(probe) : NULL;
 	if (position && !position_is_done(position, x->book)) {
-		MoveList movelist;
+		MoveList *const movelist = &x->frame[depth].movelist;
 		Move *move;
 
 		position_set_done(position, x->book);
-		position_get_moves(position, board, &movelist);
-		if (movelist.n_moves > 0) {
+		position_get_moves(position, board, movelist);
+		if (movelist->n_moves > 0) {
 			bool full = false;
-			Board next[MAX_MOVE];
-			BoardProbe child[MAX_MOVE];	// (the memory of the positions after all the moves is asked for at the same time)
+			Board *const next = x->frame[depth].next;
+			BoardProbe *const child = x->frame[depth].child;
 			int i = 0;
 
-			foreach_move(move, movelist) {
+			foreach_move(move, *movelist) {
 				next[i] = *board;
 				board_update(next + i, move);
 				board_probe_start(child + i, x->book, next + i);
 				++i;
 			}
 			while (i > 0) board_probe_fetch(child + --i);
-			foreach_move(move, movelist) {
-				const int n_moves = x->n_moves, illegal = move->x != PASS && (move->x > H8 || move->flipped == 0 || board_is_occupied(board, move->x));
+			foreach_move(move, *movelist) {
+				const int n_moves = x->n_moves;
+				const int illegal = move->x == PASS
+					? (can_move(board->player, board->opponent) || !can_move(board->opponent, board->player))
+					: (move->x > H8 || move->flipped == 0 || board_is_occupied(board, move->x));
 
 				if (!extract_all_push(x, move->x)) { // a full line (the links of a damaged book may go round)
 					full = true;
 					break;
 				}
 				x->n_illegal += illegal;
-				extract_all(x, next + i, child + i);
+				extract_all(x, next + i, child + i, depth + 1);
 				x->n_illegal -= illegal;
 				extract_all_pop(x, n_moves);
 				++i;
@@ -10573,8 +10641,8 @@ static void extract_all(ExtractAll *x, const Board *board, const BoardProbe *pro
 		}
 	}
 	if (x->n_illegal) { // (the line up to the first of them)
-		line_to_game(&x->init, &x->pv, &other);
-		game = &other;
+		line_to_game(&x->init, &x->pv, &x->other);
+		game = &x->other;
 	} else game->hash = game_moves_hash(game);
 	if (!base_writer_add(x->writer, game)) x->ok = false;
 	else if (++x->n_lines % 1000 == 0) bprint("extracting %lld games\r", x->n_lines);
@@ -10605,15 +10673,24 @@ bool book_extract_all(Book *book, const char *file)
 		warn("book extract all: the book has no position after f5: 0 games, %s is left as it is\n", file);
 		return false;
 	}
+	x.frame = (ExtractFrame*) malloc(GAME_SIZE * sizeof *x.frame);
+	if (x.frame == NULL) {
+		error("cannot allocate the memory to extract the lines\n");
+		return false;
+	}
 	x.writer = base_writer_open(file);
-	if (x.writer == NULL) return false;
+	if (x.writer == NULL) {
+		free(x.frame);
+		return false;
+	}
 	line_init(&x.pv, BLACK);
 	line_to_game(&x.init, &x.pv, &x.game); // (a game without any move)
 	x.n_moves = x.n_illegal = 0;
 	extract_all_push(&x, F5);
 	book_clean(book);
 	board_probe_start(&probe, book, &board);
-	extract_all(&x, &board, &probe);
+	extract_all(&x, &board, &probe, 0);
+	free(x.frame);
 	if (!x.ok) {
 		warn("book extract all: %s is left as it was\n", file);
 		base_writer_abort(x.writer);

@@ -123,20 +123,23 @@ static bool key_set_grow(KeySetPart *p, const int words)
 	return true;
 }
 
-/** @brief Put in a set keys that a thread kept aside for a table. */
-static void key_set_add(KeySet *set, const int i, const unsigned long long *k, const unsigned long long *h, const int n)
+/** @brief Put in a set keys that a thread kept aside for a table. @return the number of new keys added. */
+static unsigned int key_set_add(KeySet *set, const int i, const unsigned long long *k, const unsigned long long *h, const int n)
 {
 	KeySetPart *p = set->part + i;
 	const int words = set->words;
+	unsigned int added = 0;
 	int j;
 
 	short_lock(&p->busy);
 	while ((p->n + n) * 5ULL >= p->size * 4ULL) {
-		if (!key_set_grow(p, words)) { flag_set(&set->failed); short_unlock(&p->busy); return; }
+		if (!key_set_grow(p, words)) { flag_set(&set->failed); short_unlock(&p->busy); return 0; }
 	}
 	for (j = 0; j < n; ++j) PREFETCH(p->key + (size_t) key_set_place(h[j], p->size) * words);
-	for (j = 0; j < n; ++j) p->n += key_set_put(p->key, p->size, words, k + j * words, h[j]);
+	for (j = 0; j < n; ++j) added += key_set_put(p->key, p->size, words, k + j * words, h[j]);
+	p->n += added;
 	short_unlock(&p->busy);
+	return added;
 }
 
 /** @return false if the memory cannot be allocated (the set is then marked as failed; the buffer is not to be used, nor closed). */

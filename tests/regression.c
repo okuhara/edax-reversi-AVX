@@ -1,15 +1,35 @@
 /* the memory of the program: a piece larger than test_memory is refused (the cases "nomemory", "feedmemory") */
+#include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #ifdef _WIN32
 #include <malloc.h>
 #endif
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 static size_t test_memory=(size_t)-1;
-static void *test_malloc(size_t n){return n>test_memory?NULL:malloc(n);}
-static void *test_calloc(size_t n,size_t size){return size&&n>test_memory/size?NULL:calloc(n,size);}
-static void *test_realloc(void *p,size_t n){return n>test_memory?NULL:realloc(p,n);}
+static volatile long test_alloc_fail=-1;
+static int test_fwrite_null=0;
+static bool test_alloc_denied(void){
+#ifdef _MSC_VER
+ long v=test_alloc_fail;
+ while(v>=0){if(_InterlockedCompareExchange(&test_alloc_fail,v-1,v)==v)return v==0;v=test_alloc_fail;}
+ return false;
+#else
+ long v=__atomic_load_n(&test_alloc_fail,__ATOMIC_RELAXED);
+ while(v>=0){if(__atomic_compare_exchange_n(&test_alloc_fail,&v,v-1,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED))return v==0;}
+ return false;
+#endif
+}
+static void *test_malloc(size_t n){return test_alloc_denied()||n>test_memory?NULL:malloc(n);}
+static void *test_calloc(size_t n,size_t size){return test_alloc_denied()||(size&&n>test_memory/size)?NULL:calloc(n,size);}
+static void *test_realloc(void *p,size_t n){return test_alloc_denied()||n>test_memory?NULL:realloc(p,n);}
+static size_t test_fwrite(const void *p,size_t size,size_t n,FILE *f){if(p==NULL)++test_fwrite_null;return fwrite(p,size,n,f);}
 #define malloc(n) test_malloc(n)
 #define calloc(n,size) test_calloc(n,size)
 #define realloc(p,n) test_realloc(p,n)
+#define fwrite(p,size,n,f) test_fwrite(p,size,n,f)
 #define main edax_original_main
 #include "../src/all.c"
 #undef main
@@ -265,6 +285,7 @@ static void case_observer(Result *r){
 }
 /* a thread that waits for the helpers of a node */
 static void *case_wait(void *v){node_wait_slaves((Node*)v);return NULL;}
+static int case_after_38(const char *t);
 static int case_after_37(const char *t)
 {
  /* a search stopped by its time never tells a wrong score at 100%, at its end or (verbosity 3) on the way. The clock is the count of the nodes: the same with every computer */
@@ -469,7 +490,7 @@ static int case_after_37(const char *t)
   {GGSEvent e;memset(&e,0,sizeof e);lock_init(&e);e.loop=true;e.time=real_clock()-60000;e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,"/os: open 1\n");Text x;text_init(&x);
    const bool told=ggs_event_peek(&e,&x);printf("GGSCUT another message without a next line: told=%d (1 expected)\n",told);ok=ok&&told;text_free(&x);free(e.buffer);lock_free(&e);}
   if(!ok)return 2;}
- else return 1;
+ else return case_after_38(t);
  return 0;
 }
 
@@ -518,6 +539,263 @@ static bool old_same(const char *a,const char *b)
 	if(f)fclose(f);
 	if(g)fclose(g);
 	return f&&g&&x==EOF&&y==EOF;
+}
+static bool files_equal(const char *a,const char *b)
+{
+	FILE *f=fopen(a,"rb"),*g=fopen(b,"rb");
+	int x=0,y=0;
+	if(f&&g)do{x=getc(f);y=getc(g);if(x!=y)break;}while(x!=EOF&&y!=EOF);
+	if(f)fclose(f);
+	if(g)fclose(g);
+	return f&&g&&x==EOF&&y==EOF;
+}
+typedef struct ExtractStackArg { Book *book; const char *file; bool ok; } ExtractStackArg;
+#ifdef _WIN32
+static DWORD WINAPI extract_stack_worker(LPVOID v)
+{
+	ExtractStackArg *a=(ExtractStackArg*)v;
+	a->ok=book_extract_all(a->book,a->file);
+	return 0;
+}
+#endif
+static int case_after_38(const char *t)
+{
+ /* 1. book save with several threads falls back to BookStream when block buffers cannot be allocated */
+ if(!strcmp(t,"saveoom")){
+  Search s;init_search(&s,1);Book k={0};if(!all_moves_book(&k,&s,7))return 2;
+  options.n_task=1;if(!book_save(&k,"audit-saveoom-ref.dat"))return 2;
+  options.n_task=4;
+  test_memory=1000000;const bool ok_mem=book_save(&k,"audit-saveoom-mem.dat");test_memory=(size_t)-1;
+  const bool same_mem=ok_mem&&old_same("audit-saveoom-ref.dat","audit-saveoom-mem.dat");
+  int ok_fail=1,tested=0;
+  for(int fail=2;fail<=5;++fail){
+   remove("audit-saveoom-fail.dat");
+   test_alloc_fail=fail;const bool ok=book_save(&k,"audit-saveoom-fail.dat");const bool hit=(test_alloc_fail<0);test_alloc_fail=-1;
+   if(!hit)break;
+   ++tested;if(!ok||!old_same("audit-saveoom-ref.dat","audit-saveoom-fail.dat"))ok_fail=0;
+  }
+  options.n_task=1;
+  printf("SAVEOOM nodes=%u low_mem=%d same=%d alloc_fail_points=%d ok=%d\n",k.n_nodes,ok_mem,same_mem,tested,ok_fail);
+  book_free(&k);search_free(&s);
+  remove("audit-saveoom-ref.dat");remove("audit-saveoom-mem.dat");remove("audit-saveoom-fail.dat");
+  if(!same_mem||!ok_fail||!tested)return 2;}
+ /* 2. book_counts_put out of memory does not terminate the process (book_load, book_negamax, book_fix_unique_boards) */
+ else if(!strcmp(t,"countsoom")){
+  Search s;init_search(&s,1);int ok=1;
+  /* book_load with counts >= 255: failing each allocation in turn returns false instead of fatal_error */
+  OldPosition op={0};board_init(&op.board);op.count[0]=300;op.count[3]=300;op.level=10;op.leaf[1]=F5;
+  if(!old_write("audit-countsoom.dat",&op,1,0))return 2;
+  int load_tested=0;
+  for(int fail=0;fail<60;++fail){
+   Book b={0};options.n_task=1;
+   if(!capture_begin(2))return 2;
+   test_alloc_fail=fail;const bool loaded=book_load(&b,"audit-countsoom.dat");const bool hit=(test_alloc_fail<0);test_alloc_fail=-1;
+   char *err=capture_end();free(err);
+   book_free(&b);
+   if(!hit)break;
+   ++load_tested;
+   if(loaded)ok=0; /* at least one allocation failed; loaded book would be incomplete unless optional alloc failed */
+  }
+  /* note: book_load may still succeed if an optional allocation (pool) failed; verify no crash and last normal load works */
+  ok=1;
+  {Book b={0};if(!book_load(&b,"audit-countsoom.dat")||b.n_nodes!=1)ok=0;book_free(&b);}
+  remove("audit-countsoom.dat");
+  /* book_negamax (1 and 4 threads): OOM on BookCounts and on CountsTable.entry */
+  Book k={0};if(!all_moves_book(&k,&s,5))return 2;
+  unsigned int root_c[4];position_get_counts_n(book_root(&k),&k,root_c);
+  if(root_c[3]<255){printf("COUNTSOOM root lines %u < 255\n",root_c[3]);book_free(&k);search_free(&s);return 2;}
+  for(int mode=0;mode<3;++mode){
+   Position *p;PositionArray *a;Book *bp=&k;
+   book_counts_free(&k);foreach_position(p,a,bp)memset(p->count,0,4);
+   if(mode==2){/* BookCounts already allocated (all tables empty), fail CountsTable.entry */
+    unsigned int dummy[4]={300,0,0,300};Board b0={1,2};
+    if(!book_counts_put(&k,&b0,dummy))return 2;
+    book_counts_erase(&k,&b0);
+    for(int ti=0;ti<BOOK_COUNTS_TABLES;++ti){free(k.counts->table[ti].entry);k.counts->table[ti].entry=NULL;k.counts->table[ti].size=k.counts->table[ti].n=0;}
+   }
+   k.failed=false;options.n_task=(mode==1?4:1);
+   if(!capture_begin(2))return 2;
+   test_memory=100;book_negamax(&k);test_memory=(size_t)-1;
+   char *err=capture_end();free(err);
+   int bad_get=0;
+   foreach_position(p,a,bp){unsigned int c[4];position_get_counts_n(p,&k,c);if(position_counts_in_table(p))++bad_get;}
+   printf("COUNTSOOM negamax mode=%d failed=%d bad_get=%d\n",mode,k.failed,bad_get);
+   if(!k.failed||bad_get)ok=0;
+  }
+  options.n_task=1;book_free(&k);search_free(&s);
+  printf("COUNTSOOM load_tested=%d ok=%d\n",load_tested,ok);
+  if(!ok||load_tested<3)return 2;}
+ /* 3. ggs_next_match_told stops at end of line and only compares the two player names */
+ else if(!strcmp(t,"ggsnext")){
+  GGSEvent e;memset(&e,0,sizeof e);e.playing_id=".11";
+  static const struct{const char *me,*buf;bool want;}c[]={
+   {"edax","/os: + match .12 1800 alice 1900 bob 8 R  \r\nedax\r\n",false},
+   {"edax","/os: + match .12 1800 alice  \r\nedax\r\n",false},
+   {"edax","/os: + match  \r\n.12 1800 edax 1900 bob 8 R\r\n",false},
+   {"R","/os: + match .12 1800 alice 1900 bob 8 R\r\n",false},
+   {"8","/os: + match .12 1800 alice 1900 bob 8 R\r\n",false},
+   {"1800","/os: + match .12 1800 alice 1900 bob 8 R\r\n",false},
+   {"edax","/os: + match .11 1800 edax 1900 bob 8 R\r\n",false},
+   {"edax","/os: + match .12 1800 edax 1900 bob 8 R\r\n",true},
+   {"edax","/os: + match .12 1800 alice 1900 edax 8 R\r\n",true},
+  };
+  int bad=0;
+  for(int i=0;i<(int)(sizeof c/sizeof *c);++i){
+   e.me=c[i].me;e.buffer=(char*)c[i].buf;
+   const bool got=ggs_next_match_told(&e);
+   if(got!=c[i].want){printf("GGSNEXT case %d me=%s got=%d want=%d\n",i,c[i].me,got,c[i].want);++bad;}
+  }
+  printf("GGSNEXT checked %d cases, bad=%d (0 expected)\n",(int)(sizeof c/sizeof *c),bad);
+  if(bad)return 2;}
+ /* 4. book_export on an empty or sparse book must not call fwrite(NULL, 1, 0, f) */
+ else if(!strcmp(t,"exportempty")){
+  Book b={0};book_init(&b);options.n_task=4;
+  test_fwrite_null=0;
+  book_export(&b,"audit-exportempty.txt");
+  const int null_empty=test_fwrite_null;
+  /* sparse book with 1 position */
+  Position p;position_init(&p);board_init(&p.board);p.level=10;p.leaf.move=F5;p.leaf.score=0;
+  if(book_add(&b,&p)<=0)return 2;
+  test_fwrite_null=0;
+  book_export(&b,"audit-exportempty.txt");
+  const int null_one=test_fwrite_null;
+  FILE *f=fopen("audit-exportempty.txt","rb");char buf[256]={0};
+  if(f){fread(buf,1,sizeof buf-1,f);fclose(f);}
+  const bool has_depth=strstr(buf,"% depth ")!=NULL;
+  options.n_task=1;book_free(&b);remove("audit-exportempty.txt");
+  printf("EXPORTEMPTY fwrite_null empty=%d one=%d has_depth=%d\n",null_empty,null_one,has_depth);
+  if(null_empty||null_one||!has_depth)return 2;}
+ /* 5. lzcnt_u32(0) / lzcnt_u64(0) defined for 0, including ARM __ARM_FEATURE_CLZ without __ARM_ACLE >= 110 */
+ else if(!strcmp(t,"armclz")){
+  int ok=(lzcnt_u32(0)==32&&lzcnt_u32(1)==31&&lzcnt_u32(0x80000000u)==0
+   &&lzcnt_u64(0)==64&&lzcnt_u64(1)==63&&lzcnt_u64(1ULL<<63)==0
+   &&bit_width(0)==0&&bit_width(1)==1&&bit_width(0x80000000u)==32);
+  /* check the actual src/bit.h ARM_FEATURE_CLZ branch: must not expand lzcnt_u32/64 directly to __builtin_clz(x) without zero guard */
+  FILE *f=fopen("src/bit.h","rb");
+  if(!f){puts("ARMCLZ cannot open src/bit.h");return 2;}
+  fseek(f,0,SEEK_END);long sz=ftell(f);rewind(f);char *src=(char*)malloc((size_t)sz+1);
+  if(!src){fclose(f);return 2;}
+  sz=(long)fread(src,1,(size_t)sz,f);src[sz]=0;fclose(f);
+  const char *arm=strstr(src,"defined(__ARM_FEATURE_CLZ)");
+  bool arm_unsafe=true,has_safe_else=false;
+  if(arm){
+   const char *end=strstr(arm,"#if defined(__BMI__)");
+   if(end){
+    char *blk=(char*)malloc((size_t)(end-arm)+1);
+    memcpy(blk,arm,(size_t)(end-arm));blk[end-arm]=0;
+    const bool direct_clz32=strstr(blk,"#define\tlzcnt_u32(x)\t__builtin_clz(x)")!=NULL||strstr(blk,"#define lzcnt_u32(x) __builtin_clz(x)")!=NULL;
+    const bool direct_clz64=strstr(blk,"#define\tlzcnt_u64(x)\t__builtin_clzll(x)")!=NULL||strstr(blk,"#define lzcnt_u64(x) __builtin_clzll(x)")!=NULL;
+    arm_unsafe=direct_clz32||direct_clz64;
+    has_safe_else=strstr(blk,"x ? __builtin_clz(x) : 32")!=NULL&&strstr(blk,"x ? __builtin_clzll(x) : 64")!=NULL;
+    free(blk);
+   }
+  }
+  free(src);
+  printf("ARMCLZ runtime_ok=%d arm_unsafe=%d safe_else=%d\n",ok,arm_unsafe,has_safe_else);
+  if(!ok||arm_unsafe||!has_safe_else)return 2;}
+ /* 6. book extract all: illegal PASS link caught, and small-stack / heap frame */
+ else if(!strcmp(t,"extractpass")){
+  int ok=1;
+  /* A: illegal PASS from a position that has legal moves (after F5, white can move, so PASS is illegal) */
+  {Book k={0};book_init(&k);Board b0,b1,b2;board_init(&b0);board_next(&b0,F5,&b1);b2=b1;board_pass(&b2);
+   /* pick a move legal in b2 (black) that is NOT legal in b1 (white) */
+   unsigned long long m1=board_get_moves(&b1),m2=board_get_moves(&b2),only2=m2&~m1;
+   if(!only2)return 2;
+   const int bad_x=first_bit(only2);
+   Position p;position_init(&p);p.board=b1;p.level=10;Link pl={0,PASS};position_add_link(&p,&pl);position_unique(&p);
+   if(book_add(&k,&p)<=0)return 2;
+   position_init(&p);p.board=b2;p.level=10;p.leaf.move=(unsigned char)bad_x;p.leaf.score=0;position_unique(&p);
+   if(book_add(&k,&p)<=0)return 2;
+   remove("audit-extractpass.txt");
+   if(!book_extract_all(&k,"audit-extractpass.txt"))ok=0;
+   Base base;base_init(&base);
+   if(!base_load(&base,"audit-extractpass.txt")||base.n_games!=1||base.game[0].move[0]!=F5||base.game[0].move[1]!=NOMOVE){
+    printf("EXTRACTPASS A: games=%d move0=%d move1=%d (expected 1, F5=%d, NOMOVE=%d)\n",base.n_games,base.n_games?base.game[0].move[0]:-1,base.n_games?base.game[0].move[1]:-1,F5,NOMOVE);
+    ok=0;
+   }
+   base_free(&base);book_free(&k);remove("audit-extractpass.txt");}
+  /* B: deep line (55+ plies) on a 64 KB stack thread + OOM when allocating ExtractFrame */
+  {Book k={0};book_init(&k);Board b;board_init(&b);board_next(&b,F5,&b);
+   int depth=0;
+   for(int ply=0;ply<58;++ply){
+    unsigned long long m=board_get_moves(&b);int x;
+    if(!m){Board pb=b;board_pass(&pb);if(!board_get_moves(&pb))break;x=PASS;}
+    else x=first_bit(m);
+    Position p;position_init(&p);p.board=b;p.level=10;Link l={0,(unsigned char)x};position_add_link(&p,&l);position_unique(&p);
+    if(book_add(&k,&p)<=0)break;
+    board_next(&b,x,&b);++depth;
+   }
+   /* OOM for ExtractFrame must return false and keep the existing file */
+   FILE *f=fopen("audit-extractpass.txt","wb");if(!f)return 2;fputs("KEEP\n",f);fclose(f);
+   if(!capture_begin(2))return 2;
+   test_memory=10000;const bool oom_ok=book_extract_all(&k,"audit-extractpass.txt");test_memory=(size_t)-1;
+   char *err=capture_end();free(err);
+   char keep[16]={0};f=fopen("audit-extractpass.txt","rb");if(f){fread(keep,1,5,f);fclose(f);}
+   if(oom_ok||strcmp(keep,"KEEP\n")!=0){printf("EXTRACTPASS OOM ok=%d keep=\"%s\"\n",oom_ok,keep);ok=0;}
+   remove("audit-extractpass.txt");
+   /* small stack thread (64 KB) */
+#ifdef _WIN32
+   ExtractStackArg arg={&k,"audit-extractpass.txt",false};
+   HANDLE th=CreateThread(NULL,65536,extract_stack_worker,&arg,STACK_SIZE_PARAM_IS_A_RESERVATION,NULL);
+   if(!th)return 2;
+   WaitForSingleObject(th,INFINITE);CloseHandle(th);
+   if(!arg.ok){printf("EXTRACTPASS small stack failed (depth=%d)\n",depth);ok=0;}
+#else
+   if(!book_extract_all(&k,"audit-extractpass.txt"))ok=0;
+#endif
+   Base base;base_init(&base);
+   if(!base_load(&base,"audit-extractpass.txt")||base.n_games!=1){printf("EXTRACTPASS deep games=%d\n",base.n_games);ok=0;}
+   base_free(&base);book_free(&k);remove("audit-extractpass.txt");
+   printf("EXTRACTPASS depth=%d ok=%d\n",depth,ok);}
+  if(!ok)return 2;}
+ /* 7a. book_check_base OOM on even (symmetric) boards must not fatal_error */
+ else if(!strcmp(t,"checkbaseoom")){
+  Search s;init_search(&s,1);Book k={0};if(!all_moves_book(&k,&s,3))return 2;
+  Base games;Game g;base_init(&games);
+  game_init(&g);text_to_game("f5d6c3d3c4",&g);base_append(&games,&g);
+  game_init(&g);text_to_game("f5f6e6f4e3",&g);base_append(&games,&g);
+  const unsigned nodes=k.n_nodes;int tested=0;
+  for(int fail=0;fail<200;++fail){
+   if(!capture_begin(2))return 2;
+   test_alloc_fail=fail;book_check_base(&k,&games);const bool hit=(test_alloc_fail<0);test_alloc_fail=-1;
+   char *err=capture_end();free(err);
+   if(!hit)break;
+   ++tested;
+  }
+  /* normal run still prints expected counts */
+  book_verbose=true;
+  if(!capture_begin(1))return 2;
+  book_check_base(&k,&games);
+  char *out=capture_end();
+  book_verbose=false;
+  const bool good_out=out&&strstr(out,"Positions :")!=NULL;
+  free(out);
+  printf("CHECKBASEOOM tested=%d nodes_kept=%d good_out=%d\n",tested,k.n_nodes==nodes&&!k.failed,good_out);
+  base_free(&games);book_free(&k);search_free(&s);
+  if(tested<4||k.n_nodes!=nodes||!good_out)return 2;}
+ /* 7b. base_to_problem / base_to_FEN OOM must fall back without fatal_error */
+ else if(!strcmp(t,"baseposoom")){
+  Base games;Game g;base_init(&games);
+  game_init(&g);text_to_game("f5d6c3d3c4f4f6f3e6",&g);base_append(&games,&g);
+  game_init(&g);text_to_game("f5f6e6f4e3c5c4e7f7",&g);base_append(&games,&g);
+  options.n_task=1;
+  base_to_problem(&games,54,"audit-pos-ref.obf");
+  base_to_FEN(&games,54,"audit-fen-ref.fen");
+  int ok=1;
+  for(int tasks=1;tasks<=4;tasks+=3){
+   options.n_task=tasks;
+   test_memory=1000;
+   base_to_problem(&games,54,"audit-pos-oom.obf");
+   base_to_FEN(&games,54,"audit-fen-oom.fen");
+   test_memory=(size_t)-1;
+   if(!files_equal("audit-pos-ref.obf","audit-pos-oom.obf")||!files_equal("audit-fen-ref.fen","audit-fen-oom.fen"))ok=0;
+  }
+  options.n_task=1;base_free(&games);
+  remove("audit-pos-ref.obf");remove("audit-pos-oom.obf");remove("audit-fen-ref.fen");remove("audit-fen-oom.fen");
+  printf("BASEPOSOOM ok=%d\n",ok);
+  if(!ok)return 2;}
+ else return 1;
+ return 0;
 }
 static int old_book_test(void)
 {

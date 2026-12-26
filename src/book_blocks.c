@@ -560,7 +560,7 @@ typedef struct BookWriter {
 	size_t n_carry;            /**< bytes at the start of buffer[now], left by the one before */
 	long long place;           /**< place in the file of the start of buffer[now] */
 	Thread thread;
-	bool writing, ok;
+	bool writing, ok, oom;
 } BookWriter;
 
 #ifdef _WIN32
@@ -646,7 +646,7 @@ static void book_writer_next(BookWriter *w, const size_t size)
 	w->now ^= 1;
 	w->n_carry = 0;
 	if (left) {
-		if (book_writer_room(w, left) == NULL) { w->ok = false; return; }
+		if (book_writer_room(w, left) == NULL) { w->oom = true; w->ok = false; return; }
 		memcpy(w->buffer[w->now].data, b->data + n, left);
 	}
 	w->n_carry = left;
@@ -703,19 +703,21 @@ static void write_copy(void *v, const int i)
  *
  * @param book Book.
  * @param f File, after the header.
+ * @param oom Set to true if the failure was caused by memory exhaustion (the caller can fall back to BookStream).
  * @return false if they could not all be written (or if the memory is exhausted).
  */
-static bool book_write_blocks(const Book *book, FILE *f)
+static bool book_write_blocks(const Book *book, FILE *f, bool *oom)
 {
 	const long long n_blocks = MIN((long long) book->n, (long long) book->n_nodes * 44 / BOOK_BLOCK_SIZE + 1);
 	const long long header = BOOK_HEADER_SIZE;
 	BookEncode e;
 	BookWriter w;
 	size_t lead = 0;           // bytes before the first aligned place
-	bool ok;
+	bool ok, io_err = false;
 	int i;
 	BOOK_TIMER(timer);
 
+	*oom = false;
 	memset(&w, 0, sizeof w);
 	w.f = f;
 	w.ok = true;
@@ -725,6 +727,7 @@ static bool book_write_blocks(const Book *book, FILE *f)
 	e.n_blocks = n_blocks;
 	e.to = NULL;
 	ok = e.block != NULL;
+	if (!ok) *oom = true;
 #ifdef _WIN32
 	if (ok && n_blocks >= BOOK_WRITE_BLOCKS && fflush(f) == 0) w.direct = book_direct_open(f);
 	if (w.direct) lead = BOOK_WRITE_ALIGN - (size_t) header;
@@ -737,7 +740,7 @@ static bool book_write_blocks(const Book *book, FILE *f)
 		book_run_each(n, write_encode, &e);
 		BOOK_LAP(timer, 0);
 		for (i = 0; i < n; ++i) {
-			ok = ok && block[i].ok;
+			if (!block[i].ok) { *oom = true; ok = false; }
 			block[i].place = size;
 			size += block[i].size;
 		}
@@ -751,7 +754,7 @@ static bool book_write_blocks(const Book *book, FILE *f)
 #endif
 		if (lead) { // the start of the file, up to the first aligned place
 			ok = fwrite(block[0].data, 1, lead, f) == lead && fflush(f) == 0;
-			if (!ok) break;
+			if (!ok) { io_err = true; break; }
 			memmove(block[0].data, block[0].data + lead, block[0].size - lead);
 			block[0].size -= lead;
 			for (i = 1; i < n; ++i) block[i].place -= lead;
@@ -760,7 +763,7 @@ static bool book_write_blocks(const Book *book, FILE *f)
 			lead = 0;
 		}
 		e.to = book_writer_room(&w, size);
-		if (e.to == NULL) { ok = false; break; }
+		if (e.to == NULL) { *oom = true; ok = false; break; }
 		book_run_each(n, write_copy, &e);
 		BOOK_LAP(timer, 1);
 		book_writer_next(&w, size);
@@ -768,14 +771,23 @@ static bool book_write_blocks(const Book *book, FILE *f)
 		BOOK_LAP(timer, 2);
 	}
 	if (w.writing) { thread_join(w.thread); w.writing = false; }
+	if (w.oom) *oom = true;
+	if (!w.ok && !w.oom) io_err = true;
 	ok = ok && w.ok;
 #ifdef _WIN32
 	if (w.direct) {
 		CloseHandle((HANDLE) w.direct);
-		if (ok) ok = book_file_seek(f, w.place);
+		if (ok) {
+			ok = book_file_seek(f, w.place);
+			if (!ok) io_err = true;
+		}
 	}
 #endif
-	if (ok && w.n_carry) ok = fwrite(w.buffer[w.now].data, 1, w.n_carry, f) == w.n_carry;
+	if (ok && w.n_carry) {
+		ok = fwrite(w.buffer[w.now].data, 1, w.n_carry, f) == w.n_carry;
+		if (!ok) io_err = true;
+	}
+	if (io_err) *oom = false;
 	if (e.block) for (i = 0; i < BOOK_WRITE_BLOCKS; ++i) free(e.block[i].data);
 	free(e.block);
 	free(w.buffer[0].memory); free(w.buffer[1].memory);
