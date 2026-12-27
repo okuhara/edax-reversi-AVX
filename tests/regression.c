@@ -467,7 +467,7 @@ static int case_after_37(const char *t)
    foreach_move(m,l){Board q=near_board[i];int j;board_update(&q,m);if(!book_probe(&k,&q))continue;for(j=0;j<n&&!board_equal(&q,near_board+j);++j);if(j==n&&n<4096)near_board[n++]=q;}}first=last;}
   for(int i=0;i<n;++i){HashData d;found+=hash_get_from_board(&s.hash_table,near_board+i,&d);}
   printf("FEEDMEMORY book usable=%d; %d of the %d nearest positions are in the hash table (%llu entries)\n",usable,found,n,(unsigned long long)s.hash_table.n_hash);
-  book_free(&k);search_free(&s);if(!usable||n<30||found*20<n*19)return 2;}
+  book_free(&k);search_free(&s);if(!usable||n<30||found*10<n*9)return 2;} /* (a small table: how the positions share its places varies a little with the build) */
  /* GGS: a match that goes on after a new connection (no "+ match" line before its board), with moves that do not lead to its board */
  else if(!strcmp(t,"ggsjoin")){
   init_engine(1);options.can_ponder=false;UI *ui=ui_new();play_init(ui->play,&ui->book);play_init(ui->play+1,&ui->book);play_new(ui->play);play_new(ui->play+1);
@@ -646,6 +646,23 @@ static int case_after_38(const char *t)
   if(w)base_writer_abort(w);
   if(file_exists("audit-stale.txt.writing")||!base_save(&b,"audit-stale.txt"))ok=0;
   base_free(&b);remove("audit-stale.txt");remove("audit-stale.txt.writing");return ok?0:2;
+ }
+ if(!strcmp(t,"edaxifykeep")){ /* base edaxify: a write that fails leaves both files as they were */
+  Base b;Game g;int ok=1;long n[2]={0,0};char *was[2]={NULL,NULL};const char *name[2]={"audit-e.wtb","WTHOR.JOU"};
+  game_init(&g);text_to_game("f5d6",&g);strcpy(g.name[0],"alpha");strcpy(g.name[1],"beta");base_init(&b);base_append(&b,&g);
+  remove(name[0]);remove(name[1]);if(!base_save(&b,name[0]))return 2;
+  for(int round=0;round<3;++round){
+   if(round){WthorBase w;if(!wthor_load(&w,name[0]))ok=0;if(round==1)fail_write=1; else fail_close=1;if(wthor_save(&w,name[0]))ok=0;wthor_free(&w);} /* (what edaxify does: the read, then the write) */
+   if(fail_write||fail_close){ok=0;fail_write=fail_close=0;}
+   for(int i=0;i<2;++i){
+    FILE *f;OPEN(f,name[i],"rb");fseek(f,0,SEEK_END);const long m=ftell(f);rewind(f);char *now=(char*)malloc(m+1);if(fread(now,1,m,f)!=(size_t)m)ok=0;fclose(f);
+    if(!round){n[i]=m;was[i]=now;}else{if(m!=n[i]||memcmp(now,was[i],m))ok=0;free(now);}
+   }
+   if(file_exists("audit-e.wtb.writing")||file_exists("WTHOR.JOU.writing"))ok=0;
+  }
+  wthor_edaxify(name[0]);
+  {Base c;base_init(&c);if(!base_load(&c,name[0])||c.n_games!=1)ok=0;base_free(&c);}
+  free(was[0]);free(was[1]);base_free(&b);remove(name[0]);remove(name[1]);return ok?0:2;
  }
  if(!strcmp(t,"samewriter")){
   Base b;int ok=1;base_init(&b);

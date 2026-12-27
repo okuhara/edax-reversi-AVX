@@ -526,33 +526,49 @@ void wthor_free(WthorBase *base)
  * @param file Game file name.
  * @return true on success.
  */
+static FILE* base_temporary_create(const char*);
+
 bool wthor_save(WthorBase *base, const char *file)
 {
-	FILE *f;
-	char path[FILENAME_MAX];
-	bool r = false;
+	FILE *f, *players;
+	char path[FILENAME_MAX], tmp_file[FILENAME_MAX + 16], tmp_players[FILENAME_MAX + 16];
+	bool ok;
 
-	if (!wthor_companion_path(file, "WTHOR.JOU", path, sizeof path)) return false; // (nothing is written)
+	if (strlen(file) >= FILENAME_MAX || !wthor_companion_path(file, "WTHOR.JOU", path, sizeof path)) return false; // (nothing is written)
 	if (!base->player || base->n_players <= 0) return false;
-	f = fopen(path, "wb");
-	if (!f || !wthor_players_save(base, path, f)) return false;
 
-	if ((f = fopen(file, "wb")) != NULL) {
-		// the header, then every game (up to v4.5.5-nikque.15 the count of the writes, at most 2, was compared
-		// with the count of the games, and any write was taken for a success); the year of the games and the
-		// depth of their theoric scores are kept
-		wthor_header_set_kept(&base->header, base->n_games);
-		r = wthor_header_write(&base->header, f);
-		if (r && base->n_games > 0) {
-			r = (base->game != NULL && fwrite(base->game, sizeof (WthorGame), base->n_games, f) == (size_t) base->n_games);
-		}
-		if (fclose(f) != 0) r = false;
-		if (!r) warn("Error while writing %s\n", file);
-	} else {
-		warn("Cannot open file %s\n", file);
+	// both files are written completely before they replace the ones that are there (up to v4.5.5-nikque.38 those were
+	// emptied first: a write that failed lost the games)
+	sprintf(tmp_file, "%s.writing", file);
+	sprintf(tmp_players, "%s.writing", path);
+	f = base_temporary_create(tmp_file);
+	if (f == NULL) { warn("Cannot open file %s\n", tmp_file); return false; }
+	players = base_temporary_create(tmp_players);
+	if (players == NULL) {
+		warn("Cannot open file %s\n", tmp_players);
+		fclose(f);
+		remove(tmp_file);
+		return false;
 	}
-
-	return r;
+	// the header, then every game (up to v4.5.5-nikque.15 the count of the writes, at most 2, was compared
+	// with the count of the games, and any write was taken for a success); the year of the games and the
+	// depth of their theoric scores are kept
+	wthor_header_set_kept(&base->header, base->n_games);
+	ok = wthor_header_write(&base->header, f);
+	if (ok && base->n_games > 0) {
+		ok = (base->game != NULL && fwrite(base->game, sizeof (WthorGame), base->n_games, f) == (unsigned) base->n_games);
+	}
+	if (ferror(f)) ok = false;
+	if (fclose(f) != 0) ok = false;
+	if (!wthor_players_save(base, tmp_players, players)) ok = false;
+	// the players first: their list only grows, so it also suits the games that are there
+	if (ok) ok = file_replace(tmp_players, path) && file_replace(tmp_file, file);
+	if (!ok) {
+		warn("Cannot save the games to %s: it was not replaced\n", file);
+		remove(tmp_file);
+		remove(tmp_players);
+	}
+	return ok;
 }
 
 /**
