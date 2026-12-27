@@ -9,6 +9,11 @@
 #include <intrin.h>
 #endif
 #include <errno.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
 #include <string.h>
 static int fail_header, fail_write, fail_close, fail_jou, fail_player, swap_open;
 static FILE *fault_open(const char *path,const char *mode)
@@ -633,7 +638,9 @@ static int case_after_38(const char *t)
  if(!strcmp(t,"stalewriter")){ /* a temporary file left by a program that was stopped does not keep the games from being saved; one being written does */
   Base b;Game g;FILE *f;int ok;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);remove("audit-stale.txt");
   f=fopen("audit-stale.txt.writing","wb");if(!f)return 2;fputs("left",f);fclose(f);
-  ok=base_save(&b,"audit-stale.txt")&&file_exists("audit-stale.txt")&&!file_exists("audit-stale.txt.writing");
+  ok=!base_save(&b,"audit-stale.txt")&&file_exists("audit-stale.txt.writing"); /* written just now: perhaps by another program */
+  {struct utimbuf u;u.actime=u.modtime=time(NULL)-3600;if(utime("audit-stale.txt.writing",&u)!=0)return 2;}
+  ok=ok&&base_save(&b,"audit-stale.txt")&&file_exists("audit-stale.txt")&&!file_exists("audit-stale.txt.writing");
   BaseWriter *w=base_writer_open("audit-stale.txt");
   if(!w||base_save(&b,"audit-stale.txt")||!file_exists("audit-stale.txt.writing"))ok=0;
   if(w)base_writer_abort(w);

@@ -22,9 +22,9 @@
 #include <limits.h>
 #include <stdio.h>
 #include <time.h>
+#include <sys/stat.h>
 #ifndef _WIN32
 #include <sys/file.h>
-#include <sys/stat.h>
 #endif
 
 #ifdef __unix__
@@ -1453,18 +1453,21 @@ static BaseWriter* base_writer_start(const char*, bool);
  * @brief Create a temporary file that nobody else is writing.
  *
  * A file of that name left by a program that was stopped is removed; one that is still being written is not: Windows does
- * not remove an open file, and elsewhere the writer holds a lock.
+ * not remove an open file, and elsewhere the writer holds a lock. A file written within the last minute is left alone too:
+ * its writer may just have closed it, to put it in the place of the games.
  *
  * @return the file, or NULL.
  */
 static FILE* base_temporary_create(const char *name)
 {
 	FILE *f = fopen(name, "wbx");
+	struct stat b;
+	const bool stale = f == NULL && errno == EEXIST && stat(name, &b) == 0 && difftime(time(NULL), b.st_mtime) > 60;
 #ifdef _WIN32
-	if (f == NULL && errno == EEXIST && remove(name) == 0) f = fopen(name, "wbx");
+	if (stale && remove(name) == 0) f = fopen(name, "wbx");
 #else
-	struct stat a, b;
-	if (f == NULL && errno == EEXIST) {
+	struct stat a;
+	if (stale) {
 		FILE *old = fopen(name, "rb+");
 		if (old != NULL) {
 			if (flock(fileno(old), LOCK_EX | LOCK_NB) == 0 && remove(name) == 0) f = fopen(name, "wbx");
