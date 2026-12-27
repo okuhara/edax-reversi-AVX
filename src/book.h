@@ -49,6 +49,7 @@ typedef struct Book {
 	int n;
 	unsigned int n_nodes;       /**< position count (saved as a 32-bit unsigned count) */
 	bool need_saving;
+	bool counts_lost;            /**< the numbers of games were lost (no memory): not saved until it is loaded again or renewed */
 	bool failed;                 /**< a position could not be added (out of memory): learning stops */
 	unsigned char epoch; /**< current done/todo epoch (see book_clean) */
 	struct {

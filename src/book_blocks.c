@@ -146,6 +146,26 @@ static void* book_batch_read(void *v)
 	return NULL;
 }
 
+/** Open the file again for another thread; not if another file has taken its name since its header was read. */
+static FILE* book_reopen(FILE *source, const char *file)
+{
+	FILE *f = fopen(file, "rb");
+	if (f == NULL) return NULL;
+#ifdef _WIN32
+	BY_HANDLE_FILE_INFORMATION a, b;
+	if (GetFileInformationByHandle((HANDLE) _get_osfhandle(_fileno(source)), &a)
+		&& GetFileInformationByHandle((HANDLE) _get_osfhandle(_fileno(f)), &b)
+		&& a.dwVolumeSerialNumber == b.dwVolumeSerialNumber
+		&& a.nFileIndexHigh == b.nFileIndexHigh && a.nFileIndexLow == b.nFileIndexLow) return f;
+#else
+	struct stat a, b;
+	if (fstat(fileno(source), &a) == 0 && fstat(fileno(f), &b) == 0
+		&& a.st_dev == b.st_dev && a.st_ino == b.st_ino) return f;
+#endif
+	fclose(f);
+	return NULL;
+}
+
 /**
  * @brief Start to read the positions of a book file by blocks.
  *
@@ -155,7 +175,7 @@ static void* book_batch_read(void *v)
  * @param n_positions Number of positions (from the header).
  * @return false if the memory is exhausted, or the file cannot be opened.
  */
-static bool book_reader_open(BookReader *r, const char *file, const long long start, const unsigned int n_positions)
+static bool book_reader_open(BookReader *r, FILE *source, const char *file, const long long start, const unsigned int n_positions)
 {
 	const size_t room = (size_t) BOOK_BLOCK_SIZE + BOOK_RECORD_ROOM;
 	int i, k;
@@ -163,7 +183,7 @@ static bool book_reader_open(BookReader *r, const char *file, const long long st
 	memset(r, 0, sizeof *r);
 	r->failed = true;
 	r->n_positions = n_positions;
-	r->f[0] = fopen(file, "rb");
+	r->f[0] = book_reopen(source, file);
 	if (r->f[0] == NULL) return false;
 	setvbuf(r->f[0], NULL, _IONBF, 0); // (whole blocks are read)
 	r->n_files = 1;
@@ -175,7 +195,7 @@ static bool book_reader_open(BookReader *r, const char *file, const long long st
 		r->n_blocks = (int) MIN(MIN((long long) BOOK_BATCH_BLOCKS, n / 32 + 16), n);
 	}
 	while (r->n_files < MIN(MIN(BOOK_READ_THREADS, book_walk_threads()), r->n_blocks)) {
-		FILE *f = fopen(file, "rb");
+		FILE *f = book_reopen(source, file);
 		if (f == NULL) break;
 		setvbuf(f, NULL, _IONBF, 0);
 		r->f[r->n_files++] = f;
@@ -425,7 +445,7 @@ static void load_check_twice(void *v, const int first, const int last)
  * @param n Number of positions of the file.
  * @return false if it was not done: the file has to be read a position after the other (nothing is kept of what was read).
  */
-static bool book_load_blocks(Book *loaded, const char *file, const long long start, const unsigned int n)
+static bool book_load_blocks(Book *loaded, FILE *source, const char *file, const long long start, const unsigned int n)
 {
 	BookReader *r = (BookReader*) malloc(sizeof *r);
 	BookLoad *l = (BookLoad*) calloc(1, sizeof *l);
@@ -442,7 +462,7 @@ static bool book_load_blocks(Book *loaded, const char *file, const long long sta
 	l->n = n;
 	l->n_parts = LOAD_PARTS(n);
 	l->n_owners = book_walk_threads();
-	if (!book_reader_open(r, file, start, n)) { book_reader_close(r); free(r); free(l); return false; }
+	if (!book_reader_open(r, source, file, start, n)) { book_reader_close(r); free(r); free(l); return false; }
 	{
 		BOOK_TIMER(timer);
 		while (ok && (l->b = book_reader_next(r)) != NULL) {
@@ -485,7 +505,7 @@ static bool book_load_blocks(Book *loaded, const char *file, const long long sta
 	if (ordered) memset(loaded->array, 0, (size_t) loaded->n * sizeof *loaded->array);
 	book_pool_free_links(l->pool, n_read);
 	book_counts_free(loaded);
-	ok = ok && book_reader_open(r, file, start, n);
+	ok = ok && book_reader_open(r, source, file, start, n);
 	if (ok) { // the positions, in their places
 		BOOK_TIMER(timer);
 		n_read = 0;
@@ -729,7 +749,10 @@ static bool book_write_blocks(const Book *book, FILE *f, bool *oom)
 	ok = e.block != NULL;
 	if (!ok) *oom = true;
 #ifdef _WIN32
-	if (ok && n_blocks >= BOOK_WRITE_BLOCKS && fflush(f) == 0) w.direct = book_direct_open(f);
+	if (ok && n_blocks >= BOOK_WRITE_BLOCKS) {
+		if (fflush(f) != 0) ok = false;
+		else w.direct = book_direct_open(f);
+	}
 	if (w.direct) lead = BOOK_WRITE_ALIGN - (size_t) header;
 #endif
 	for (e.first = 0; ok && e.first < n_blocks; e.first += BOOK_WRITE_BLOCKS) {

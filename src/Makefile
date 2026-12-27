@@ -348,11 +348,13 @@ pgo-build:
 	@echo "building edax with pgo..."
 	$(MAKE) clean
 	$(CC) $(CFLAGS) $(LTOFLAG) $(PGO_GEN) all.c -o $(BIN)/$(EXE) $(LIBS)
-	cd $(BIN); echo -e 'count games 10\ncount positions 9\n' | ./$(EXE) 
-	cd $(BIN); ./$(EXE) -l 60 -solve ../problem/fforum-20-39.obf
-	cd $(BIN); ./$(EXE) -l 18 -auto-store on -auto-start on -repeat 2 -auto-quit on -mode 2 -book-file book.pgo
-	cd $(BIN); ./$(EXE) -n 4 -l 1 -h 14 -verbose 0 -book-file book.pgo < ../src/pgo-book.txt > /dev/null
-	rm -f $(BIN)/*.pgo $(BIN)/*.pgo.*
+	set -e; cd $(BIN); bin=$$PWD; work=$$(mktemp -d "$$bin/train.XXXXXXXX"); \
+	trap 'rm -rf -- "$$work"' EXIT; cd "$$work"; \
+	export LLVM_PROFILE_FILE="$$bin/train-%p.profraw"; \
+	echo -e 'count games 10\ncount positions 9\n' | ../$(EXE) -eval-file ../data/eval.dat; \
+	../$(EXE) -eval-file ../data/eval.dat -l 60 -solve ../../problem/fforum-20-39.obf; \
+	../$(EXE) -eval-file ../data/eval.dat -l 18 -auto-store on -auto-start on -repeat 2 -auto-quit on -mode 2 -book-file book.pgo; \
+	../$(EXE) -eval-file ../data/eval.dat -n 4 -l 1 -h 14 -verbose 0 -book-file book.pgo < ../../src/pgo-book.txt > /dev/null
 	$(PGO)	
 	$(CC) $(CFLAGS) $(LTOFLAG) $(PGO_USE) all.c -s -o $(BIN)/$(EXE) $(LIBS)
 

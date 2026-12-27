@@ -1071,7 +1071,8 @@ static bool ggs_board_cut(const Text *text)
 	int n_moves;
 
 	if (!join && strncmp(first, "/os: update ", 12) != 0) return false;
-	if (strcmp(last, "|* to move") != 0 && strcmp(last, "|O to move") != 0) return true;
+	if (strncmp(last, "|* to move", 10) != 0 && strncmp(last, "|O to move", 10) != 0) return true;
+	if (last[10 + strspn(last + 10, " \t")] != '\0') return true;
 	// (a match joined under way holds the first board and its moves before the board: "|<number of moves>" is above them)
 	n_moves = join ? string_to_int(text->line[1] + 1, 0) : 0;
 	return text->n_lines < (!join ? 17 : n_moves > 0 ? n_moves + 30 : 18);

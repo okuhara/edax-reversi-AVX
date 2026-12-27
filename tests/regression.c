@@ -8,6 +8,30 @@
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
+#include <errno.h>
+#include <string.h>
+static int fail_header, fail_write, fail_close, fail_jou, fail_player, swap_open;
+static FILE *fault_open(const char *path,const char *mode)
+{
+ if(fail_jou && !strcmp(path,"WTHOR.JOU") && !strcmp(mode,"rb")){fail_jou=0;errno=EACCES;return NULL;}
+ if(swap_open && !strcmp(path,"audit-first.dat") && !strcmp(mode,"rb") && --swap_open==0)
+  return fopen("audit-second.dat",mode);
+ return fopen(path,mode);
+}
+static int fault_flush(FILE *f)
+{
+ if(fail_header && f && f!=stdout && f!=stderr && ftell(f)==42){fail_header=0;return EOF;}
+ return fflush(f);
+}
+static int fault_close(FILE *f)
+{
+ int rc=fclose(f);
+ if(fail_close){fail_close=0;return EOF;}
+ return rc;
+}
+#define fopen(path,mode) fault_open(path,mode)
+#define fflush(f) fault_flush(f)
+#define fclose(f) fault_close(f)
 static size_t test_memory=(size_t)-1;
 static volatile long test_alloc_fail=-1;
 static int test_fwrite_null=0;
@@ -24,8 +48,8 @@ static bool test_alloc_denied(void){
 }
 static void *test_malloc(size_t n){return test_alloc_denied()||n>test_memory?NULL:malloc(n);}
 static void *test_calloc(size_t n,size_t size){return test_alloc_denied()||(size&&n>test_memory/size)?NULL:calloc(n,size);}
-static void *test_realloc(void *p,size_t n){return test_alloc_denied()||n>test_memory?NULL:realloc(p,n);}
-static size_t test_fwrite(const void *p,size_t size,size_t n,FILE *f){if(p==NULL)++test_fwrite_null;return fwrite(p,size,n,f);}
+static void *test_realloc(void *p,size_t n){if(fail_player && n==40){fail_player=0;return NULL;}return test_alloc_denied()||n>test_memory?NULL:realloc(p,n);}
+static size_t test_fwrite(const void *p,size_t size,size_t n,FILE *f){if(fail_write){fail_write=0;return 0;}if(p==NULL)++test_fwrite_null;return fwrite(p,size,n,f);}
 #define malloc(n) test_malloc(n)
 #define calloc(n,size) test_calloc(n,size)
 #define realloc(p,n) test_realloc(p,n)
@@ -477,6 +501,13 @@ static int case_after_37(const char *t)
   sprintf(text[1],"/os: join .7.0 s8r14 K?\n|0\n|move 0 --\n%s%s",who,grid);
   sprintf(text[2],"/os: join .7.0 s8r14 K?\n|2\n%s%s|  1: F5/0.00/1.00\n|  2: D6/0.00/1.00\n%s%s",who,grid,who,grid);
   for(int k=0;k<3;++k){
+   GGSEvent e={0};Text x;GGSBoard board={0};lock_init(&e);e.loop=true;e.time=real_clock()-60000;
+   e.buffer=(char*)calloc(1,4096);strcpy(e.buffer,text[k]);strcpy(e.buffer+strlen(e.buffer)-1,"  \t\r\n");
+   text_init(&x);
+   if(!ggs_event_peek(&e,&x)||!ggs_board(&board,&x)){printf("GGSCUT %d not taken with blanks at its end\n",k);ok=0;}
+   text_free(&x);free(e.buffer);lock_free(&e);
+  }
+  for(int k=0;k<3;++k){
    const int size=(int)strlen(text[k]);int lines=0,early=0,lost=0;
    for(int cut=1;cut<size;++cut){
     if(text[k][cut-1]!='\n')continue; /* cut after each line */
@@ -560,6 +591,89 @@ static DWORD WINAPI extract_stack_worker(LPVOID v)
 #endif
 static int case_after_38(const char *t)
 {
+ if(!strcmp(t,"badpass")){
+  int line[]={F5,F4,C3,D6,PASS,D3};Board b;Book k={0};Base games;
+  board_init(&b);book_init(&k);board_next(&b,F5,&b);
+  for(int i=1;i<=5;i++){
+   Position p;position_init(&p);p.board=b;p.level=10;
+   if(i==5){p.leaf.move=D3;p.leaf.score=0;}
+   else {Link l={0,(unsigned char)line[i]};position_add_link(&p,&l);}
+   position_unique(&p);if(book_add(&k,&p)<=0)return 2;
+   if(line[i]==PASS)board_pass(&b);else board_next(&b,line[i],&b);
+  }
+  remove("audit-badpass.txt");base_init(&games);
+  int ok=book_extract_all(&k,"audit-badpass.txt")&&base_load(&games,"audit-badpass.txt")&&games.n_games==1;
+  for(int i=0;ok&&i<5;i++)ok=games.game[0].move[i]==(i<4?line[i]:NOMOVE);
+  base_free(&games);book_free(&k);remove("audit-badpass.txt");return ok?0:2;
+ }
+ if(!strcmp(t,"poswrite")){
+  Game g;Base b;int ok=1;FILE *f;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);
+  options.n_task=1;
+  for(int i=0;i<2;i++){
+   OPEN(f,"audit-position","wb");fputs("keep",f);fclose(f);
+   if(i){test_memory=1000;fail_close=1;base_to_FEN(&b,59,"audit-position");test_memory=(size_t)-1;}
+   else {fail_write=1;base_to_problem(&b,59,"audit-position");}
+   if(fail_close||fail_write)ok=0;
+   OPEN(f,"audit-position","rb");if(fgetc(f)!='k')ok=0;fclose(f);remove("audit-position");
+  }
+  base_free(&b);return ok?0:2;
+ }
+ if(!strcmp(t,"jouread")||!strcmp(t,"playeroom")){
+  Base b;Game g;int ok;game_init(&g);text_to_game("f5d6",&g);strcpy(g.name[0],"alpha");strcpy(g.name[1],"beta");
+  base_init(&b);base_append(&b,&g);remove("WTHOR.JOU");remove("audit-j.wtb");
+  if(!strcmp(t,"jouread")){
+   if(!base_save(&b,"audit-j.wtb"))return 2;
+   fail_jou=1;ok=!base_save(&b,"audit-j.wtb")&&!fail_jou;
+   remove("WTHOR.JOU");if(base_replace(&b,"audit-j.wtb")||file_exists("WTHOR.JOU"))ok=0;
+  }else{
+   fail_player=1;ok=!base_save(&b,"audit-j.wtb")&&!fail_player&&!file_exists("audit-j.wtb")&&!file_exists("WTHOR.JOU");
+  }
+  base_free(&b);remove("WTHOR.JOU");remove("audit-j.wtb");return ok?0:2;
+ }
+ if(!strcmp(t,"stalewriter")){ /* a temporary file left by a program that was stopped does not keep the games from being saved; one being written does */
+  Base b;Game g;FILE *f;int ok;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);remove("audit-stale.txt");
+  f=fopen("audit-stale.txt.writing","wb");if(!f)return 2;fputs("left",f);fclose(f);
+  ok=base_save(&b,"audit-stale.txt")&&file_exists("audit-stale.txt")&&!file_exists("audit-stale.txt.writing");
+  BaseWriter *w=base_writer_open("audit-stale.txt");
+  if(!w||base_save(&b,"audit-stale.txt")||!file_exists("audit-stale.txt.writing"))ok=0;
+  if(w)base_writer_abort(w);
+  if(file_exists("audit-stale.txt.writing")||!base_save(&b,"audit-stale.txt"))ok=0;
+  base_free(&b);remove("audit-stale.txt");remove("audit-stale.txt.writing");return ok?0:2;
+ }
+ if(!strcmp(t,"samewriter")){
+  Base b;int ok=1;base_init(&b);
+  const char *names[]={"audit-s.txt","audit-s.wtb"};
+  for(int i=0;i<2;i++){
+   const char *name=names[i];remove(name);
+   BaseWriter *a=base_writer_open(name),*second=base_writer_open(name);
+   if(!a||second||base_replace(&b,name))ok=0;
+   base_writer_abort(second);
+   if(i && base_save(&b,"audit-other.wtb"))ok=0;
+   base_writer_abort(a);
+   if(!base_save(&b,name))ok=0;remove(name);
+  }
+  remove("audit-other.wtb");remove("WTHOR.JOU");base_free(&b);return ok?0:2;
+ }
+ if(!strcmp(t,"bookswap")){
+  Book a={0},b={0};Search search;init_search(&search,1);
+  if(!all_moves_book(&a,&search,7)||!book_save(&a,"audit-first.dat"))return 2;
+  const unsigned long long before=book_fingerprint(&a);
+  book_root(&a)->score.value=55;
+  if(!book_save(&a,"audit-second.dat")||before==book_fingerprint(&a))return 2;
+  options.n_task=4;swap_open=2;
+  int ok=book_load(&b,"audit-first.dat")&&!swap_open&&book_fingerprint(&b)==before;
+  book_free(&a);book_free(&b);search_free(&search);remove("audit-first.dat");remove("audit-second.dat");return ok?0:2;
+ }
+#ifdef _WIN32
+ if(!strcmp(t,"headerflush")){
+  Book b={0};FILE *f;book_init(&b);options.n_task=4;
+  OPEN(f,"audit-flush.dat","wb");fputs("keep",f);fclose(f);
+  b.n_nodes=BOOK_WRITE_BLOCKS*BOOK_BLOCK_SIZE/44;fail_header=1;
+  int ok=!book_save(&b,"audit-flush.dat")&&!fail_header;
+  OPEN(f,"audit-flush.dat","rb");if(fgetc(f)!='k')ok=0;fclose(f);
+  b.n_nodes=0;book_free(&b);remove("audit-flush.dat");return ok?0:2;
+ }
+#endif
  /* 1. book save with several threads falls back to BookStream when block buffers cannot be allocated */
  if(!strcmp(t,"saveoom")){
   Search s;init_search(&s,1);Book k={0};if(!all_moves_book(&k,&s,7))return 2;
@@ -621,6 +735,10 @@ static int case_after_38(const char *t)
    foreach_position(p,a,bp){unsigned int c[4];position_get_counts_n(p,&k,c);if(position_counts_in_table(p))++bad_get;}
    printf("COUNTSOOM negamax mode=%d failed=%d bad_get=%d\n",mode,k.failed,bad_get);
    if(!k.failed||bad_get)ok=0;
+   k.failed=false;
+   FILE *f;OPEN(f,"audit-countsoom.dat","wb");fputs("keep",f);fclose(f);
+   if(book_save(&k,"audit-countsoom.dat")||book_save_to(&k,"audit-countsoom.dat",true))ok=0;
+   OPEN(f,"audit-countsoom.dat","rb");if(fgetc(f)!='k')ok=0;fclose(f);remove("audit-countsoom.dat");
   }
   options.n_task=1;book_free(&k);search_free(&s);
   printf("COUNTSOOM load_tested=%d ok=%d\n",load_tested,ok);
@@ -1388,6 +1506,7 @@ int main(int argc,char **argv){if(argc<2)return 1;setbuf(stdout,NULL);bit_init()
 #else
    mkdir("audit-wthor",0777);
 #endif
+   wthor_header_set(&hd,0,1,1999);OPEN(f,"audit-wthor/WTHOR.JOU","wb");wthor_header_write(&hd,f);char name[20]="?";fwrite(name,1,20,f);fclose(f);
    wthor_header_set(&hd,1,0,1999);hd.depth=22;OPEN(f,"audit-wthor/a.wtb","wb");wthor_header_write(&hd,f);game_init(&g);text_to_game("f5d6c3d3c4",&g);game_to_wthor(&g,&wg);wg.black=wg.white=0;fwrite(&wg,sizeof wg,1,f);fclose(f);
    base_init(&b);game_init(&g);text_to_game("f5f6",&g);base_append(&b,&g);r=base_save(&b,"audit-wthor/a.wtb");base_free(&b);
    OPEN(f,"audit-wthor/a.wtb","rb");wthor_header_read(&hd,f);n0=(long)fread(&w0,sizeof w0,1,f);fclose(f);

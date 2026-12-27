@@ -183,21 +183,13 @@ vc-pgo-a64:
 vc-pgo-x64-k10:
 	set VCPROFILE_PATH=..\src
 	cl $(VC_FLAGS) /GL /D POPCOUNT /D __LZCNT__ /D MOVE_GENERATOR=MOVE_GENERATOR_BITSCAN all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-k10.exe /link /ltcg:pgi /VERSION:4.5
-	cd ..\bin
-	wEdax-x86-64-k10 -l 60 -solve ..\problem\fforum-20-39.obf
-	wEdax-x86-64-k10 -l 18 -auto-store on -auto-start on -repeat 2 -auto-quit on -mode 2 -book-file book.pgo
-	del book.pgo book.pgo.store
-	cd ..\src
+	cmd /c .\pgo-train.cmd wEdax-x86-64-k10.exe "$(PGO_EVAL)" 2
 	link all.obj  ws2_32.lib /out:..\bin\wEdax-x86-64-k10.exe /ltcg:pgo /VERSION:4.5
 	del *.pgc ..\bin\*.pgd
 
 icc-pgo-x64-v3:
 	icl $(VC_FLAGS) /arch:AVX2 /D POPCOUNT /Qprof-gen all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
-	cd ..\bin
-	wEdax-x86-64-v3 -l 60 -solve ..\problem\fforum-20-39.obf
-	wEdax-x86-64-v3 -l 18 -auto-store on -auto-start on -repeat 2 -auto-quit on -mode 2 -book-file book.pgo
-	del book.pgo book.pgo.store
-	cd ..\src
+	cmd /c .\pgo-train.cmd wEdax-x86-64-v3.exe "$(PGO_EVAL)" 2
 	icl $(VC_FLAGS) /GL /arch:AVX2 /D POPCOUNT /Qprof-use /Qip all.c ws2_32.lib /Fe..\bin\wEdax-x86-64-v3.exe /link /VERSION:4.5
 
 # Library (libedax): Edax as a dll with the api of src\libedax.h, for the programs written for

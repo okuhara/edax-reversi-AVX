@@ -22,6 +22,10 @@
 #include <limits.h>
 #include <stdio.h>
 #include <time.h>
+#ifndef _WIN32
+#include <sys/file.h>
+#include <sys/stat.h>
+#endif
 
 #ifdef __unix__
 	#include <unistd.h>
@@ -190,7 +194,7 @@ static void wthor_players_init(WthorBase *base)
  * @param base Wthor base.
  * @param file File name.
  */
-static void wthor_players_load(WthorBase *base, const char *file)
+static void wthor_players_load(WthorBase *base, const char *file, const char *new_games)
 {
 	FILE *f;
 	WthorHeader header;
@@ -199,9 +203,16 @@ static void wthor_players_load(WthorBase *base, const char *file)
 	r = base->n_players = 0;
 
 	if ((f = fopen(file, "rb")) == NULL) {
+		// a new list only when the games are new too: the games that are there hold the numbers of another list
+		if (new_games && errno == ENOENT) {
+			FILE *old = fopen(new_games, "rb");
+			if (old) fclose(old);
+			else if (errno == ENOENT) {
+				wthor_players_init(base);
+				return;
+			}
+		}
 		warn("Cannot open Wthor players' file %s\n", file);
-		fprintf(stderr, "Creating a new %s file\n\n", file);
-		wthor_players_init(base);
 		return;
 	}
 
@@ -233,21 +244,15 @@ static void wthor_players_load(WthorBase *base, const char *file)
  * @param base Wthor base.
  * @param file File name.
  */
-static bool wthor_players_save(WthorBase *base, const char *file)
+static bool wthor_players_save(WthorBase *base, const char *file, FILE *f)
 {
 	bool ok = false;
-	FILE *f;
 	WthorHeader header;
 	int i, r;
 
 	r = 0;
 
 	wthor_header_set(&header, 0, base->n_players, 0);
-
-	if ((f = fopen(file, "wb")) == NULL) {
-		warn("Cannot open Wthor players' file %s\n", file);
-		return false;
-	}
 
 	if (wthor_header_write(&header, f)) {
 		for (i = 0; i < base->n_players; ++i) {
@@ -262,6 +267,7 @@ static bool wthor_players_save(WthorBase *base, const char *file)
 		}
 	}
 
+	if (ferror(f)) ok = false;
 	if (fclose(f) != 0) ok = false;
 	return ok;
 }
@@ -353,7 +359,7 @@ int wthor_player_get(WthorBase *base, const char *name)
 		base->player[i][19] = '\0'; // force null terminated string
 	} else {
 		warn("Cannot allocate Wthor players' array\n");
-		i = 0;
+		return -1;
 	}
 
 	return i;
@@ -468,7 +474,7 @@ bool wthor_load(WthorBase *base, const char *file)
 
 	if (!wthor_companion_path(file, "WTHOR.TRN", path, sizeof path) || !wthor_companion_path(file, "WTHOR.JOU", players_path, sizeof players_path)) return false;
 	wthor_tournaments_load(base, path);
-	wthor_players_load(base, players_path);
+	wthor_players_load(base, players_path, NULL);
 
 	if ((f = fopen(file, "rb")) != NULL) {
 		if (wthor_header_read(&base->header, f) && base->header.board_size == 8 && (unsigned char) base->header.depth <= 60 && (int) base->header.n_games >= 0) {
@@ -527,7 +533,9 @@ bool wthor_save(WthorBase *base, const char *file)
 	bool r = false;
 
 	if (!wthor_companion_path(file, "WTHOR.JOU", path, sizeof path)) return false; // (nothing is written)
-	wthor_players_save(base, path);
+	if (!base->player || base->n_players <= 0) return false;
+	f = fopen(path, "wb");
+	if (!f || !wthor_players_save(base, path, f)) return false;
 
 	if ((f = fopen(file, "wb")) != NULL) {
 		// the header, then every game (up to v4.5.5-nikque.15 the count of the writes, at most 2, was compared
@@ -565,12 +573,15 @@ bool base_to_wthor(const Base *base, WthorBase *wthor)
 	game = (WthorGame*) realloc(wthor->game, (j + base->n_games ? j + base->n_games : 1) * sizeof (WthorGame));
 	if (game) {
 		wthor->game = game;
-		wthor->n_games = j + base->n_games;
 		for (i = 0; i < base->n_games; ++i, ++j) {
+			const int black = wthor_player_get(wthor, base->game[i].name[BLACK]);
+			const int white = wthor_player_get(wthor, base->game[i].name[WHITE]);
+			if (black < 0 || white < 0 || wthor->n_players > USHRT_MAX) return false;
 			game_to_wthor(base->game + i, wthor->game + j);
-			wthor->game[j].black = wthor_player_get(wthor, base->game[i].name[BLACK]);
-			wthor->game[j].white = wthor_player_get(wthor, base->game[i].name[WHITE]);
+			wthor->game[j].black = black;
+			wthor->game[j].white = white;
 		}
+		wthor->n_games = j;
 	} else {
 		warn("Cannot allocate wthor games\n");
 		ok = false;
@@ -1436,11 +1447,45 @@ static int base_writer_add_games(BaseWriter*, const Game*, const int);
  * @param file Game filename.
  * @return true if the games were written (false: the file could not be read completely, or written).
  */
-bool base_save(const Base *base, const char *file)
+static BaseWriter* base_writer_start(const char*, bool);
+
+/**
+ * @brief Create a temporary file that nobody else is writing.
+ *
+ * A file of that name left by a program that was stopped is removed; one that is still being written is not: Windows does
+ * not remove an open file, and elsewhere the writer holds a lock.
+ *
+ * @return the file, or NULL.
+ */
+static FILE* base_temporary_create(const char *name)
+{
+	FILE *f = fopen(name, "wbx");
+#ifdef _WIN32
+	if (f == NULL && errno == EEXIST && remove(name) == 0) f = fopen(name, "wbx");
+#else
+	struct stat a, b;
+	if (f == NULL && errno == EEXIST) {
+		FILE *old = fopen(name, "rb+");
+		if (old != NULL) {
+			if (flock(fileno(old), LOCK_EX | LOCK_NB) == 0 && remove(name) == 0) f = fopen(name, "wbx");
+			fclose(old);
+		}
+	}
+	// (locked, and still the file of that name: another program may have removed it before the lock)
+	if (f != NULL && (flock(fileno(f), LOCK_EX | LOCK_NB) != 0 || fstat(fileno(f), &a) != 0 || stat(name, &b) != 0
+		|| a.st_dev != b.st_dev || a.st_ino != b.st_ino)) {
+		fclose(f);
+		f = NULL;
+	}
+#endif
+	return f;
+}
+
+static bool base_write_games(const Base *base, const char *file, const bool append)
 {
 	// the games of the file, then the new ones, to another file that replaces it once they are all written
 	// (up to v4.5.5-nikque.32 the file was written in place: a write that failed lost the games that it held)
-	BaseWriter *w = base_writer_open(file);
+	BaseWriter *w = base_writer_start(file, append);
 
 	if (w == NULL) return false;
 	if (base_writer_add_games(w, base->game, base->n_games) != base->n_games) {
@@ -1449,6 +1494,11 @@ bool base_save(const Base *base, const char *file)
 		return false;
 	}
 	return base_writer_close(w);
+}
+
+bool base_save(const Base *base, const char *file)
+{
+	return base_write_games(base, file, true);
 }
 
 /**
@@ -1509,6 +1559,9 @@ struct BaseWriter {
 	bool ok;
 	char file[FILENAME_MAX + 1];
 	char tmp_file[FILENAME_MAX + 1];
+	FILE *players;
+	char players_file[FILENAME_MAX + 16];
+	char tmp_players[FILENAME_MAX + 32];
 };
 
 enum { WRITER_KEPT = 16384, WRITER_PIECE = 256, WRITER_ROOM = WRITER_PIECE * 640 };
@@ -1601,8 +1654,11 @@ static int base_writer_add_games(BaseWriter *w, const Game *game, const int n)
 			if (b.thor == NULL) w->ok = false;
 			else run_each(n_used, options.n_task, base_writing_wthor, &b);
 			for (k = 0; w->ok && k < count; ++k) {
-				b.thor[k].black = wthor_player_get(&w->wthor, b.game[k].name[BLACK]);
-				b.thor[k].white = wthor_player_get(&w->wthor, b.game[k].name[WHITE]);
+				const int black = wthor_player_get(&w->wthor, b.game[k].name[BLACK]);
+				const int white = wthor_player_get(&w->wthor, b.game[k].name[WHITE]);
+				if (black < 0 || white < 0) { w->ok = false; break; }
+				b.thor[k].black = black;
+				b.thor[k].white = white;
 				if (w->wthor.n_players > USHRT_MAX) { // (a game holds the index of a player in 16 bits)
 					warn("%s cannot hold more than %d players\n", w->file, USHRT_MAX);
 					w->ok = false;
@@ -1732,6 +1788,10 @@ void base_writer_abort(BaseWriter *w)
 		fclose(w->f);
 		remove(w->tmp_file);
 	}
+	if (w->players) {
+		fclose(w->players);
+		remove(w->tmp_players);
+	}
 	wthor_free(&w->wthor);
 	free(w->kept);
 	free(w->writing);
@@ -1746,6 +1806,11 @@ void base_writer_abort(BaseWriter *w)
  */
 BaseWriter* base_writer_open(const char *file)
 {
+	return base_writer_start(file, true);
+}
+
+static BaseWriter* base_writer_start(const char *file, const bool append)
+{
 	const size_t l = strlen(file);
 	BaseWriter *w;
 	FILE *old;
@@ -1758,7 +1823,7 @@ BaseWriter* base_writer_open(const char *file)
 	if (w == NULL) { warn("Cannot allocate the memory to write %s\n", file); return NULL; }
 	wthor_init(&w->wthor);
 	strcpy(w->file, file);
-	sprintf(w->tmp_file, "%s.writing%s", file, file + l - 4); // (the same extension: the same format)
+	sprintf(w->tmp_file, "%s.writing", file);
 	strcpy(ext, file + l - 4); string_to_lowercase(ext);
 	if (strcmp(ext, ".txt") == 0) w->put = game_put_text;
 	else if (strcmp(ext, ".ggf") == 0) w->put = game_put_ggf;
@@ -1771,25 +1836,26 @@ BaseWriter* base_writer_open(const char *file)
 		base_writer_abort(w);
 		return NULL;
 	}
+	// created before the games that are there are read: nobody else writes to the same file until it is replaced
+	w->f = base_temporary_create(w->tmp_file);
+	if (!w->f) {
+		warn("Cannot open file %s\n", w->tmp_file);
+		base_writer_abort(w);
+		return NULL;
+	}
 	if (is_wthor) {
-		char path[FILENAME_MAX + 16];
-
-		if (!wthor_companion_path(file, "WTHOR.JOU", path, sizeof path)) {
+		if (!wthor_companion_path(file, "WTHOR.JOU", w->players_file, sizeof w->players_file)) {
 			base_writer_abort(w);
 			return NULL;
 		}
-		wthor_players_load(&w->wthor, path);
-		if (w->wthor.n_players <= 0 || w->wthor.player == NULL) {
+		sprintf(w->tmp_players, "%s.writing", w->players_file);
+		w->players = base_temporary_create(w->tmp_players);
+		if (w->players) wthor_players_load(&w->wthor, w->players_file, file);
+		if (!w->players || w->wthor.n_players <= 0 || w->wthor.player == NULL) {
 			warn("Cannot read the players of %s: it was not replaced\n", file);
 			base_writer_abort(w);
 			return NULL;
 		}
-	}
-	w->f = fopen(w->tmp_file, "wb");
-	if (w->f == NULL) {
-		warn("Cannot open file %s\n", w->tmp_file);
-		base_writer_abort(w);
-		return NULL;
 	}
 	w->ok = true;
 	if (is_wthor) { // (written again at the end, with the count of the games)
@@ -1797,6 +1863,7 @@ BaseWriter* base_writer_open(const char *file)
 		w->ok = wthor_header_write(&w->wthor.header, w->f);
 	}
 
+	if (!append) return w;
 	// the games of the file are kept: it must be read completely
 	if ((old = fopen(file, "rb")) != NULL) {
 		if (is_wthor) complete = base_writer_copy_wthor(w, old);
@@ -1823,7 +1890,6 @@ BaseWriter* base_writer_open(const char *file)
  */
 bool base_writer_close(BaseWriter *w)
 {
-	char path[FILENAME_MAX + 16];
 	bool ok = base_writer_flush(w, false) && w->ok;
 
 	if (ok && w->form == BASE_WRITER_WTHOR) {
@@ -1833,25 +1899,18 @@ bool base_writer_close(BaseWriter *w)
 	if (ferror(w->f)) ok = false;
 	if (fclose(w->f) != 0) ok = false;
 	w->f = NULL;
-	if (ok && w->form == BASE_WRITER_WTHOR) { // the players first: their list only grows, so it also suits the games that are there
-		char tmp_path[FILENAME_MAX + 32];
-
-		ok = wthor_companion_path(w->file, "WTHOR.JOU", path, sizeof path);
-		if (ok) {
-			strcpy(tmp_path, path); strcat(tmp_path, ".writing");
-			ok = wthor_players_save(&w->wthor, tmp_path) && file_replace(tmp_path, path);
-			if (!ok) remove(tmp_path);
-		}
+	if (ok && w->players) {
+		ok = wthor_players_save(&w->wthor, w->tmp_players, w->players);
+		w->players = NULL;
+		if (ok) ok = file_replace(w->tmp_players, w->players_file);
+		if (!ok) remove(w->tmp_players);
 	}
 	if (ok && !file_replace(w->tmp_file, w->file)) ok = false;
 	if (!ok) {
 		warn("Cannot save the games to %s: it was not replaced\n", w->file);
 		remove(w->tmp_file);
 	}
-	wthor_free(&w->wthor);
-	free(w->kept);
-	free(w->writing);
-	free(w);
+	base_writer_abort(w);
 	return ok;
 }
 
@@ -1867,23 +1926,7 @@ bool base_writer_close(BaseWriter *w)
  */
 bool base_replace(const Base *base, const char *file)
 {
-	const int l = strlen(file);
-	char *tmp_file;
-	bool ok;
-
-	if (l < 4) { warn("Unknown game format extension: %s\n", file); return false; }
-	tmp_file = (char*) malloc(l + 16);
-	if (tmp_file == NULL) return false;
-	sprintf(tmp_file, "%s.saving%s", file, file + l - 4); // (the same extension: the same format)
-	remove(tmp_file);
-	ok = base_save(base, tmp_file);
-	if (ok && !file_replace(tmp_file, file)) ok = false;
-	if (!ok) {
-		warn("Cannot save the games to %s: it was not replaced\n", file);
-		remove(tmp_file);
-	}
-	free(tmp_file);
-	return ok;
+	return base_write_games(base, file, false);
 }
 
 /**
@@ -1893,7 +1936,7 @@ bool base_replace(const Base *base, const char *file)
  * @param problem Problems filename.
  * @return the file; NULL (with a warning) if the number of empties is out of range or if the file cannot be opened.
  */
-static FILE* base_problem_open(const int n_empties, const char *problem)
+static FILE* base_problem_open(const int n_empties, const char *problem, char **tmp)
 {
 	FILE *f;
 
@@ -1901,7 +1944,7 @@ static FILE* base_problem_open(const int n_empties, const char *problem)
 		warn("%s: %d empties is out of range\n", problem, n_empties);
 		return NULL;
 	}
-	f = fopen(problem, "w");
+	f = book_text_create(problem, tmp, "wx");
 	if (f == NULL) warn("Cannot open file %s\n", problem); // (up to v4.5.5-nikque.15 a file that could not be opened stopped Edax)
 	return f;
 }
@@ -1943,7 +1986,9 @@ static void base_write_positions(const Base *base, const int n_empties, const ch
 	int n_pieces = options.n_task > 1 ? MIN(4 * options.n_task, POSITIONS_PARTS) : 1;
 	BasePositions b;
 	int i, n, p, player;
-	FILE *f = base_problem_open(n_empties, problem);
+	char *tmp;
+	bool ok = true;
+	FILE *f = base_problem_open(n_empties, problem, &tmp);
 
 	if (f == NULL) return;
 	b.base = base;
@@ -1954,10 +1999,13 @@ static void base_write_positions(const Base *base, const int n_empties, const ch
 		if (b.text != NULL) break;
 	}
 	if (b.text != NULL) {
-		for (b.first = 0; b.first < base->n_games; b.first += n_pieces * POSITIONS_PIECE) {
+		for (b.first = 0; ok && b.first < base->n_games; b.first += n_pieces * POSITIONS_PIECE) {
 			n = MIN(n_pieces, (base->n_games - b.first + POSITIONS_PIECE - 1) / POSITIONS_PIECE);
 			run_each(n, options.n_task, base_positions_run, &b);
-			for (p = 0; p < n; ++p) if (b.size[p]) fwrite(b.text + (size_t) p * POSITIONS_PIECE * POSITIONS_LINE, 1, b.size[p], f);
+			for (p = 0; ok && p < n; ++p) if (b.size[p]) {
+				const size_t size = b.size[p];
+				ok = fwrite(b.text + (size_t) p * POSITIONS_PIECE * POSITIONS_LINE, 1, size, f) == size;
+			}
 		}
 		free(b.text);
 	} else { // not enough memory for a buffer: write one position at a time
@@ -1966,11 +2014,10 @@ static void base_write_positions(const Base *base, const int n_empties, const ch
 		for (i = 0; i < base->n_games; ++i) {
 			if (!game_get_board_at_empties(base->game + i, n_empties, &board, &player)) continue;
 			write(&board, player, line);
-			fputs(line, f);
-			fputc('\n', f);
+			if (fputs(line, f) == EOF || fputc('\n', f) == EOF) { ok = false; break; }
 		}
 	}
-	fclose(f);
+	if (!book_text_commit(f, tmp, problem, ok)) warn("Cannot save the positions to %s: it was not replaced\n", problem);
 }
 
 /**
