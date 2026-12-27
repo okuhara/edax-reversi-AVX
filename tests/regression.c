@@ -635,6 +635,11 @@ static int case_after_38(const char *t)
   }
   base_free(&b);remove("WTHOR.JOU");remove("audit-j.wtb");return ok?0:2;
  }
+ if(!strcmp(t,"canreplace")){ /* before a long computation: games of a .wtb file cannot be written back without WTHOR.JOU */
+  FILE *f;int ok;remove("WTHOR.JOU");ok=!base_can_replace("audit-c.wtb")&&base_can_replace("audit-c.ggf");
+  f=fopen("WTHOR.JOU","wb");if(!f)return 2;fclose(f);ok=ok&&base_can_replace("audit-c.wtb");
+  remove("WTHOR.JOU");return ok?0:2;
+ }
  if(!strcmp(t,"stalewriter")){ /* a temporary file left by a program that was stopped does not keep the games from being saved; one being written does */
   Base b;Game g;FILE *f;int ok;game_init(&g);text_to_game("f5d6",&g);base_init(&b);base_append(&b,&g);remove("audit-stale.txt");
   f=fopen("audit-stale.txt.writing","wb");if(!f)return 2;fputs("left",f);fclose(f);

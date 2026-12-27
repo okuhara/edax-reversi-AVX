@@ -1486,12 +1486,12 @@ static FILE* base_temporary_create(const char *name)
 	if (stale) {
 		FILE *old = fopen(name, "rb+");
 		if (old != NULL) {
-			if (flock(fileno(old), LOCK_EX | LOCK_NB) == 0 && remove(name) == 0) f = fopen(name, "wbx");
+			if ((flock(fileno(old), LOCK_EX | LOCK_NB) == 0 || errno != EWOULDBLOCK) && remove(name) == 0) f = fopen(name, "wbx");
 			fclose(old);
 		}
 	}
-	// (locked, and still the file of that name: another program may have removed it before the lock)
-	if (f != NULL && (flock(fileno(f), LOCK_EX | LOCK_NB) != 0 || fstat(fileno(f), &a) != 0 || stat(name, &b) != 0
+	// (locked, where files can be locked, and still the file of that name: another program may have removed it before the lock)
+	if (f != NULL && ((flock(fileno(f), LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK) || fstat(fileno(f), &a) != 0 || stat(name, &b) != 0
 		|| a.st_dev != b.st_dev || a.st_ino != b.st_ino)) {
 		fclose(f);
 		f = NULL;
@@ -1931,6 +1931,30 @@ bool base_writer_close(BaseWriter *w)
 	}
 	base_writer_abort(w);
 	return ok;
+}
+
+/**
+ * @brief Tell, before a long computation, whether base_replace() can write the games back.
+ *
+ * The games of a .wtb file hold the numbers of the players of WTHOR.JOU, next to it: without it they cannot be saved.
+ *
+ * @param file Game filename.
+ * @return true if nothing is missing (false: said).
+ */
+bool base_can_replace(const char *file)
+{
+	char path[FILENAME_MAX];
+	const int l = (int) strlen(file);
+	FILE *f;
+
+	if (l < 4 || !strcmp(file + l - 4, ".wtb") == 0) return true;
+	if (!wthor_companion_path(file, "WTHOR.JOU", path, sizeof path)) return false;
+	if ((f = fopen(path, "rb")) == NULL) {
+		warn("Cannot open Wthor players' file %s: the games of %s could not be saved\n", path, file);
+		return false;
+	}
+	fclose(f);
+	return true;
 }
 
 /**
@@ -2409,7 +2433,7 @@ bool base_complete_file(const char *file, Search *search)
 	FILE *f;
 
 	base_init(&base);
-	if (base_load(&base, file)) { // a file which was not loaded (or not completely) is kept as it is
+	if (base_can_replace(file) && base_load(&base, file)) { // a file which was not loaded (or not completely) is kept as it is
 		can_save = (l >= 4 && l + 32 <= FILENAME_MAX); // (room for the names of the files being written)
 		if (can_save) sprintf(save_file, "%s.completing%s", file, file + l - 4);
 		base_complete_saving(&base, search, can_save ? save_file : NULL);

@@ -2543,7 +2543,7 @@ LIBEDAX_API void edax_base_correct(const char *base_file, const int n_empties)
 	base_init(&base);
 
 	// correct erroneous games
-	if (base_load(&base, base_file)) { // a file which was not loaded (or not completely) is kept as it is
+	if (base_can_replace(base_file) && base_load(&base, base_file)) { // a file which was not loaded (or not completely) is kept as it is
 		// as the commands which change the book: edax_stop() would only cut one search short, and
 		// its unfinished result would go to the file
 		const bool running = lib_book_change_set(true);

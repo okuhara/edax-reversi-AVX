@@ -1205,7 +1205,7 @@ void ui_loop_edax(UI *ui)
 					int n_empties = 24;
 					base_param = parse_int(base_param, &n_empties);
 
-					if (base_load(&base, base_file)) { // a file which was not loaded (or not completely) is kept as it is
+					if (base_can_replace(base_file) && base_load(&base, base_file)) { // a file which was not loaded (or not completely) is kept as it is
 						base_analyze(&base, &play->search, n_empties, true);
 						base_replace(&base, base_file); // (the file is replaced once the games are saved to another file)
 					}
