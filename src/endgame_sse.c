@@ -81,7 +81,9 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 	x2 = x1 & 0xFF;	// _mm_extract_epi16(empties, 0)
 	x1 >>= 16;	// _mm_extract_epi16(empties, 1)
   #ifdef AVX512_PREFER512	// use double_flip
-	__m512i FF = double_flip(OP, x1, x2);
+	__m512i PP = _mm512_broadcastq_epi64(OP);
+	__m512i OO = _mm512_broadcastq_epi64(_mm_unpackhi_epi64(OP, OP));
+	__m512i FF = double_flip(PP, OO, x1, x2);
 	if (!TESTZ_FLIP(_mm512_castsi512_si128(FF))) {
 		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), _mm512_castsi512_si128(FF)), alpha, x2);
 
@@ -98,7 +100,7 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 
 	} else {	// pass
 		alpha = ~alpha;	// = -alpha - 1
-		__m512i FF = double_flip(_mm_shuffle_epi32(OP, SWAP64), x1, x2);
+		__m512i FF = double_flip(OO, PP, x1, x2);
 		if (!TESTZ_FLIP(_mm512_castsi512_si128(FF))) {
 			bestscore = mm_solve_1(_mm_xor_si128(OP, _mm512_castsi512_si128(FF)), alpha, x2);
 

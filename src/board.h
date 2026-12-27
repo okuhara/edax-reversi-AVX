@@ -245,7 +245,7 @@ extern unsigned char edge_stability[256 * 256];
 	#define	board_flip(board,x)	Flip((x), (board)->player, (board)->opponent)
 #endif
 #if MOVE_GENERATOR == MOVE_GENERATOR_AVX512
-	__m512i vectorcall double_flip(const __m128i, int, int);
+	__m512i vectorcall double_flip(__m512i, __m512i, int, int);
 #endif
 
 #ifndef vboard_flip

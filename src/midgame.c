@@ -142,6 +142,8 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 		else alphathres = (alpha * 128) + 63 + (int) (alpha < 0);	/* highest score rounded to alpha */\
 \
 		board0.bb = search->board;\
+		__m512i PP = _mm512_broadcastq_epi64(board0.v2);\
+		__m512i OO = _mm512_set1_epi64(search->board.opponent);\
 		x = NOMOVE;\
 		do {\
 			do {\
@@ -156,11 +158,12 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 				} while (!(moves & x_to_bit(x)));\
 				moves &= ~x_to_bit(x);\
 \
-				__m512i FF = double_flip(board0.v2, x0, x);\
+				__m512i FF = double_flip(PP, OO, x0, x);\
 				flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
 				flipped = _mm256_cvtsi256_si64(_mm512_extracti64x4_epi64(FF, 1));\
 \
-				if (flipped0 == search->board.opponent)\
+				__mmask8 m = _mm512_cmpeq_epi64_mask(FF, OO);\
+				if (!_ktestz_mask8_u8(m, m))\
 					return SCORE_MIN;	/* wipeout */\
 \
 				eval_update_avx512(x0, flipped0, &Ev, &search->eval);\
@@ -171,11 +174,11 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 					bestscore = score;\
 					if (bestscore <= alphathres) break;\
 				}\
-			} else\
+			} else {\
 				flipped = vboard_flip(board0, x);\
-\
-			if (flipped == search->board.opponent)\
-				return SCORE_MIN;	/* wipeout */\
+				if (flipped == search->board.opponent)\
+					return SCORE_MIN;	/* wipeout */\
+			}\
 \
 			eval_update_avx512(x, flipped, &Ev, &search->eval);\
 			SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
@@ -264,7 +267,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 				} while (!(moves & x_to_bit(x)));
 				moves &= ~x_to_bit(x);
 
-				__m512i FF = double_flip(board0.v2, x0, x);
+				__m512i FF = double_flip(_mm512_broadcastq_epi64(board0.v2), _mm512_set1_epi64(board0.bb.opponent), x0, x);
 				__m256i F1 = _mm512_extracti64x4_epi64(FF, 1);
 				__m128i OP0 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x0]));
 				__m128i OP1 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x]));
@@ -560,6 +563,9 @@ static int NWS_shallow(Search *search, const int alpha, int depth, HashTable *ha
 
 	// list of moves
 	search_get_movelist(search, &movelist);
+	if (movelist.wipeout_exist)
+		return SCORE_MAX;
+
 	board0.bb = search->board;
 	eval0 = search->eval;
 
@@ -655,6 +661,9 @@ int PVS_shallow(Search *search, int alpha, int beta, int depth)
 	// if (search_SC_PVS(search, &alpha, &beta, &score)) return score;
 
 	search_get_movelist(search, &movelist);
+	if (movelist.wipeout_exist)
+		return SCORE_MAX;
+
 	board0 = search->board;
 	eval0 = search->eval;
 
@@ -782,6 +791,8 @@ int NWS_midgame(Search *search, const int alpha, int depth, Node *parent)
 
 	nodes_org = search->n_nodes + search->child_nodes;
 	search_get_movelist(search, &movelist);
+	if (movelist.wipeout_exist)
+		return SCORE_MAX;
 
 	if (movelist_is_empty(&movelist)) { // no moves ?
 		node_init(&node, search, alpha, alpha + 1, depth, movelist.n_moves, parent);
@@ -929,6 +940,9 @@ int PVS_midgame(Search *search, const int alpha, const int beta, int depth, Node
 
 	// move list & node initialization
 	search_get_movelist(search, &movelist);
+	if (movelist.wipeout_exist)
+		return SCORE_MAX;
+
 	node_init(&node, search, alpha, beta, depth, movelist.n_moves, parent);
 	node.pv_node = true;
 

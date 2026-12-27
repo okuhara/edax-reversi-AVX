@@ -200,16 +200,20 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	vBoard vboard;
 	unsigned long long moves;
 	int x, n;
+	bool wipeout_exist = false;
 
 	SEARCH_STATS(++statistics.n_movelist_get_moves;);
 	SEARCH_STATS(statistics.time_movelist_get_moves -= cpu_click(););
 	vboard.bb = *board;
 	moves = vboard_get_moves(vboard);
 #ifdef AVX512_PREFER512	// use double_flip
+	__m512i PP = _mm512_broadcastq_epi64(vboard.v2);
+	__m512i OO = _mm512_set1_epi64(board->opponent);
 	movelist->n_moves = n = bit_count(moves);
 	if (n & 1) {
 		move->x = x = first_bit(moves);
 		move->flipped = vboard_flip(vboard, x);
+		wipeout_exist |= (move->flipped == vboard.bb.opponent);
 		move->cost = 0;
 		previous = previous->next = move++;
 		moves &= moves - 1;
@@ -219,10 +223,12 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 		previous->x = x = first_bit(moves);
 		moves &= moves - 1;
 		move->x = first_bit(moves);
-		__m512i FF = double_flip(vboard.v2, x, move->x);
+		__m512i FF = double_flip(PP, OO, x, move->x);
 		_mm_storel_epi64((__m128i *) &previous->flipped, _mm512_castsi512_si128(FF));
 		// _mm512_extracti64x4_epi64 is faster than _mm512_extracti64x2_epi64 on Zen 4
 		_mm_storel_epi64((__m128i *) &move->flipped, _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)));
+		__mmask8 m = _mm512_cmpeq_epi64_mask(FF, OO);
+		wipeout_exist |= !_ktestz_mask8_u8(m, m);
 		previous->cost = move->cost = 0;
 		previous = previous->next = move++;
 		moves &= moves - 1;
@@ -233,12 +239,14 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	foreach_bit (x, moves) {
 		move->x = x;
 		move->flipped = vboard_flip(vboard, x);
+		wipeout_exist |= (move->flipped == vboard.bb.opponent);
 		move->cost = 0;
 		previous = previous->next = move++;
 		++n;
 	}
 	movelist->n_moves = n;
 #endif
+	movelist->wipeout_exist = wipeout_exist;
 	previous->next = NULL;
 	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
 	SEARCH_STATS(statistics.time_movelist_get_moves += cpu_click(););
@@ -356,8 +364,7 @@ void movelist_evaluate_fast(MoveList *movelist, Search *search, const unsigned c
 	move = movelist->move[0].next;
 	do {
 		// move_evaluate(move, search, hash_data, sort_alpha, -1);
-		if (move_wipeout(move, &search->board)) score = (1 << 30);
-		else if (move->x == hashmove[0]) score = (1 << 29);
+		if (move->x == hashmove[0]) score = (1 << 29);
 		else if (move->x == hashmove[1]) score = (1 << 28);
 		else {
 #ifdef __AVX2__
@@ -400,7 +407,6 @@ static inline int sort_eval_weight(const int eval, const int i, const int eval_s
  * @brief Evaluate a list of move in order to sort it.
  *
  * Evaluate the moves to sort them. Evaluation is based on, in order of importance:
- *   - wipeout move    : 1 << 30
  *   - first hash move : 1 << 29
  *   - second hash move: 1 << 28
  *   - shallow search  : 1 << 22 to 1 << 14
@@ -464,8 +470,7 @@ void movelist_evaluate(MoveList *movelist, Search *search, const HashData *hash_
 		move = movelist->move[0].next;
 		do {
 			// move_evaluate(move, search, hash_data, sort_alpha, sort_depth);
-			if (move_wipeout(move, &search->board)) score = (1 << 30);
-			else if (move->x == hash_data->rec.move[0] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 29);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
+			if (move->x == hash_data->rec.move[0] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 29);	// https://github.com/eukaryo/edax-reversi-AVX-v446mod2
 			else if (move->x == hash_data->rec.move[1] && hash_data->draft.c.depth > sort_depth - 3) score = (1 << 28);
 			else {
 				search_update_midgame(search, move);

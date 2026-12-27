@@ -182,10 +182,8 @@ __m128i vectorcall mm_Flip(const __m128i OP, int pos)
  * @param OP player's disc pattern in lane 0, opponent's disc pattern in lane 1.
  * @return flipped disc pattern for pos0 in lane 0-3, for pos1 in lane 4-7.
  */
-__m512i vectorcall double_flip(const __m128i OP, int pos0, int pos1)
+__m512i vectorcall double_flip(__m512i PP, __m512i OO, int pos0, int pos1)
 {
-	__m512i PP = _mm512_broadcastq_epi64(OP);
-	__m512i OO = _mm512_broadcastq_epi64(_mm_unpackhi_epi64(OP, OP));
 	__m512i	rM = _mm512_inserti64x4(_mm512_castsi256_si512(lrmask[pos0].v4[0]), lrmask[pos1].v4[0], 1);
 	__m512i lM = _mm512_inserti64x4(_mm512_castsi256_si512(lrmask[pos0].v4[1]), lrmask[pos1].v4[1], 1);
 		// right: look for player (or edge) bit with lzcnt

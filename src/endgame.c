@@ -597,6 +597,8 @@ static int NWS_endgame_local(Search *search, const int alpha)
 	}
 
 	search_get_movelist(search, &movelist);
+	if (movelist.wipeout_exist)
+		return SCORE_MAX;
 
 	if (movelist.n_moves > 0) {
 		// transposition cutoff
@@ -708,6 +710,9 @@ int NWS_endgame(Search *search, const int alpha)
 	hash_prefetch(&search->hash_table, hash_code);
 
 	search_get_movelist(search, &movelist);
+	if (movelist.wipeout_exist)
+		return SCORE_MAX;
+
 	board0.bb = search->board;
 
 	if (movelist.n_moves > 0) {	// (96%)
