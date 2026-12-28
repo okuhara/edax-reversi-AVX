@@ -39,7 +39,6 @@ void eval_update_avx512(int x, unsigned long long f, Eval *eval_out, const Eval 
 	__mmask32 even_empties = (eval_in->n_empties & 1) - 1;	// all set for even
 	__m512i	ef01 = _mm512_loadu_si512(EVAL_FEATURE[x].v16);
 	__m256i	ef2 = EVAL_FEATURE[x].v16[2];
-
 	__m512i	f01 = _mm512_sub_epi16(_mm512_loadu_si512(eval_in->feature.v16), ef01);
 	__m256i	f2 = _mm256_sub_epi16(eval_in->feature.v16[2], ef2);
 	f01 = _mm512_mask_sub_epi16(f01, even_empties, f01, ef01);
@@ -47,12 +46,10 @@ void eval_update_avx512(int x, unsigned long long f, Eval *eval_out, const Eval 
 
 	f01 = _mm512_mask_sub_epi16(f01, even_empties, _mm512_setzero_si512(), f01);	// neg for even
 	f2 = _mm256_mask_sub_epi16(f2, (__mmask16) even_empties, _mm256_setzero_si256(), f2);
-
 	foreach_bit (x, f) {
 		f01 = _mm512_add_epi16(f01, _mm512_loadu_si512(EVAL_FEATURE[x].v16));
 		f2 = _mm256_add_epi16(f2, EVAL_FEATURE[x].v16[2]);
 	}
-
 	f01 = _mm512_mask_sub_epi16(f01, even_empties, _mm512_setzero_si512(), f01);
 	f2 = _mm256_mask_sub_epi16(f2, (__mmask16) even_empties, _mm256_setzero_si256(), f2);
 
@@ -64,30 +61,56 @@ void eval_update_avx512(int x, unsigned long long f, Eval *eval_out, const Eval 
 #if defined(hasSSE2) || defined(__ARM_NEON) || defined(USE_MSVC_X86)
 void eval_update_sse(int x, unsigned long long f, Eval *eval_out, const Eval *eval_in)
 {
-  #if defined(__AVX512VL__) && defined(AVX512_PREFER512)
+  #ifdef __AVX512VL__
+    #ifdef AVX512_PREFER512
 	eval_update_avx512(x, f, eval_out, eval_in);
 
-  #elif defined(__AVX2__)
-	static const unsigned short even_empties_tbl[2] = { 0xffff, 0 };
-	__m256i even_empties_mask = _mm256_set1_epi16(even_empties_tbl[eval_in->n_empties & 1]);
-	__m256i	f0 = _mm256_sub_epi16(eval_in->feature.v16[0], EVAL_FEATURE[x].v16[0]);
-	__m256i	f1 = _mm256_sub_epi16(eval_in->feature.v16[1], EVAL_FEATURE[x].v16[1]);
-	__m256i	f2 = _mm256_sub_epi16(eval_in->feature.v16[2], EVAL_FEATURE[x].v16[2]);
+    #else
+	__mmask16 even_empties = (eval_in->n_empties & 1) - 1;	// all set for even
+	__m256i	ef0 = EVAL_FEATURE[x].v16[0];
+	__m256i	ef1 = EVAL_FEATURE[x].v16[1];
+	__m256i	ef2 = EVAL_FEATURE[x].v16[2];
+	__m256i	f0 = _mm256_sub_epi16(eval_in->feature.v16[0], ef0);
+	__m256i	f1 = _mm256_sub_epi16(eval_in->feature.v16[1], ef1);
+	__m256i	f2 = _mm256_sub_epi16(eval_in->feature.v16[2], ef2);
+	f0 = _mm256_mask_sub_epi16(f0, even_empties, f0, ef0);
+	f1 = _mm256_mask_sub_epi16(f1, even_empties, f1, ef1);
+	f2 = _mm256_mask_sub_epi16(f2, even_empties, f2, ef2);
 
-	f0 = _mm256_sub_epi16(f0, _mm256_and_si256(EVAL_FEATURE[x].v16[0], even_empties_mask));
-	f1 = _mm256_sub_epi16(f1, _mm256_and_si256(EVAL_FEATURE[x].v16[1], even_empties_mask));
-	f2 = _mm256_sub_epi16(f2, _mm256_and_si256(EVAL_FEATURE[x].v16[2], even_empties_mask));
-
-	f0 = _mm256_xor_si256(f0, even_empties_mask);	// 1's complement for even
-	f1 = _mm256_xor_si256(f1, even_empties_mask);
-	f2 = _mm256_xor_si256(f2, even_empties_mask);
-
+	f0 = _mm256_mask_sub_epi16(f0, even_empties, _mm256_setzero_si256(), f0);	// neg for even
+	f1 = _mm256_mask_sub_epi16(f1, even_empties, _mm256_setzero_si256(), f1);
+	f2 = _mm256_mask_sub_epi16(f2, even_empties, _mm256_setzero_si256(), f2);
 	foreach_bit (x, f) {
 		f0 = _mm256_add_epi16(f0, EVAL_FEATURE[x].v16[0]);
 		f1 = _mm256_add_epi16(f1, EVAL_FEATURE[x].v16[1]);
 		f2 = _mm256_add_epi16(f2, EVAL_FEATURE[x].v16[2]);
 	}
+	eval_out->feature.v16[0] = _mm256_mask_sub_epi16(f0, even_empties, _mm256_setzero_si256(), f0);
+	eval_out->feature.v16[1] = _mm256_mask_sub_epi16(f1, even_empties, _mm256_setzero_si256(), f1);
+	eval_out->feature.v16[2] = _mm256_mask_sub_epi16(f2, even_empties, _mm256_setzero_si256(), f2);
+    #endif
 
+  #elif defined(__AVX2__)
+	static const unsigned short even_empties_tbl[2] = { 0xffff, 0 };
+	__m256i even_empties_mask = _mm256_set1_epi16(even_empties_tbl[eval_in->n_empties & 1]);
+	__m256i	ef0 = EVAL_FEATURE[x].v16[0];
+	__m256i	ef1 = EVAL_FEATURE[x].v16[1];
+	__m256i	ef2 = EVAL_FEATURE[x].v16[2];
+	__m256i	f0 = _mm256_sub_epi16(eval_in->feature.v16[0], ef0);
+	__m256i	f1 = _mm256_sub_epi16(eval_in->feature.v16[1], ef1);
+	__m256i	f2 = _mm256_sub_epi16(eval_in->feature.v16[2], ef2);
+	f0 = _mm256_sub_epi16(f0, _mm256_and_si256(ef0, even_empties_mask));
+	f1 = _mm256_sub_epi16(f1, _mm256_and_si256(ef1, even_empties_mask));
+	f2 = _mm256_sub_epi16(f2, _mm256_and_si256(ef2, even_empties_mask));
+
+	f0 = _mm256_xor_si256(f0, even_empties_mask);	// 1's complement for even
+	f1 = _mm256_xor_si256(f1, even_empties_mask);
+	f2 = _mm256_xor_si256(f2, even_empties_mask);
+	foreach_bit (x, f) {
+		f0 = _mm256_add_epi16(f0, EVAL_FEATURE[x].v16[0]);
+		f1 = _mm256_add_epi16(f1, EVAL_FEATURE[x].v16[1]);
+		f2 = _mm256_add_epi16(f2, EVAL_FEATURE[x].v16[2]);
+	}
 	eval_out->feature.v16[0] = _mm256_xor_si256(f0, even_empties_mask);
 	eval_out->feature.v16[1] = _mm256_xor_si256(f1, even_empties_mask);
 	eval_out->feature.v16[2] = _mm256_xor_si256(f2, even_empties_mask);
@@ -96,30 +119,28 @@ void eval_update_sse(int x, unsigned long long f, Eval *eval_out, const Eval *ev
     #ifdef __ARM_FEATURE_SVE
 	if (svcnth() >= 16) {	// SVE256, use Neon if svcnth() < 16
 		svbool_t	pg = svptrue_pat_b16(SV_VL16);
-		svuint16_t	f0 = svld1_u16(pg, eval_in->feature.us);
-		svuint16_t	f1 = svld1_u16(pg, eval_in->feature.us + 16);
-		svuint16_t	f2 = svld1_u16(pg, eval_in->feature.us + 32);
+		svbool_t	pge = (eval_in->n_empties & 1) ? svpfalse_b() : svptrue_pat_b16(SV_VL16);
+		svuint16_t	ef0 = svld1_u16(pg, EVAL_FEATURE[x].us);
+		svuint16_t	ef1 = svld1_u16(pg, EVAL_FEATURE[x].us + 16);
+		svuint16_t	ef2 = svld1_u16(pg, EVAL_FEATURE[x].us + 32);
+		svuint16_t	f0 = svsub_u16_x(pg, svld1_u16(pg, eval_in->feature.us), ef0);
+		svuint16_t	f1 = svsub_u16_x(pg, svld1_u16(pg, eval_in->feature.us + 16), ef1);
+		svuint16_t	f2 = svsub_u16_x(pg, svld1_u16(pg, eval_in->feature.us + 32), ef2);
+		f0 = svsub_u16_x(pge, f0, ef0);
+		f1 = svsub_u16_x(pge, f1, ef1);
+		f2 = svsub_u16_x(pge, f2, ef2);
 
-		if (eval_in->n_empties & 1) {
-			f0 = svsub_u16_x(pg, f0, svld1_u16(pg, EVAL_FEATURE[x].us));
-			f1 = svsub_u16_x(pg, f1, svld1_u16(pg, EVAL_FEATURE[x].us + 16));
-			f2 = svsub_u16_x(pg, f2, svld1_u16(pg, EVAL_FEATURE[x].us + 32));
-			foreach_bit (x, f) {
-				f0 = svadd_u16_x(pg, f0, svld1_u16(pg, EVAL_FEATURE[x].us));
-				f1 = svadd_u16_x(pg, f1, svld1_u16(pg, EVAL_FEATURE[x].us + 16));
-				f2 = svadd_u16_x(pg, f2, svld1_u16(pg, EVAL_FEATURE[x].us + 32));
-			}
-
-		} else {
-			f0 = svsub_u16_x(pg, f0, svlsl_n_u16_x(pg, svld1_u16(pg, EVAL_FEATURE[x].us), 1));
-			f1 = svsub_u16_x(pg, f1, svlsl_n_u16_x(pg, svld1_u16(pg, EVAL_FEATURE[x].us + 16), 1));
-			f2 = svsub_u16_x(pg, f2, svlsl_n_u16_x(pg, svld1_u16(pg, EVAL_FEATURE[x].us + 32), 1));
-			foreach_bit (x, f) {
-				f0 = svsub_u16_x(pg, f0, svld1_u16(pg, EVAL_FEATURE[x].us));
-				f1 = svsub_u16_x(pg, f1, svld1_u16(pg, EVAL_FEATURE[x].us + 16));
-				f2 = svsub_u16_x(pg, f2, svld1_u16(pg, EVAL_FEATURE[x].us + 32));
-			}
+		f0 = svreinterpret_u16_s16(svneg_s16_x(pge, svreinterpret_s16_u16(f0)));
+		f1 = svreinterpret_u16_s16(svneg_s16_x(pge, svreinterpret_s16_u16(f1)));
+		f2 = svreinterpret_u16_s16(svneg_s16_x(pge, svreinterpret_s16_u16(f2)));
+		foreach_bit (x, f) {
+			f0 = svadd_u16_x(pg, f0, svld1_u16(pg, EVAL_FEATURE[x].us));
+			f1 = svadd_u16_x(pg, f1, svld1_u16(pg, EVAL_FEATURE[x].us + 16));
+			f2 = svadd_u16_x(pg, f2, svld1_u16(pg, EVAL_FEATURE[x].us + 32));
 		}
+		f0 = svreinterpret_u16_s16(svneg_s16_x(pge, svreinterpret_s16_u16(f0)));
+		f1 = svreinterpret_u16_s16(svneg_s16_x(pge, svreinterpret_s16_u16(f1)));
+		f2 = svreinterpret_u16_s16(svneg_s16_x(pge, svreinterpret_s16_u16(f2)));
 
 		svst1_u16(pg, eval_out->feature.us, f0);
 		svst1_u16(pg, eval_out->feature.us + 16, f1);
