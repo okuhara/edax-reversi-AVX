@@ -160,7 +160,7 @@ int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)
 \
 				__m512i FF = double_flip(PP, OO, x0, x);\
 				flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
-				flipped = _mm256_cvtsi256_si64(_mm512_extracti64x4_epi64(FF, 1));\
+				flipped = _mm_cvtsi128_si64(_mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)));\
 \
 				__mmask8 m = _mm512_cmpeq_epi64_mask(FF, OO);\
 				if (!_ktestz_mask8_u8(m, m))\
@@ -288,7 +288,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 					else if (bestscore > alpha) alpha = bestscore;
 				}
 
-				flipped = _mm256_cvtsi256_si64(F1);
+				flipped = _mm_cvtsi128_si64(_mm256_castsi256_si128(F1));
 				_mm_storeu_si128((__m128i *) &search->board, OP1);
 				childmoves = _mm256_extract_epi64(MM, 2);
 
