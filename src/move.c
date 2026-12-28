@@ -202,8 +202,8 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	int x, n;
 	bool wipeout_exist = false;
 
-	SEARCH_STATS(++statistics.n_movelist_get_moves;);
-	SEARCH_STATS(statistics.time_movelist_get_moves -= cpu_click(););
+	MOVELIST_STATS(++statistics.n_movelist_get_moves;);
+	MOVELIST_STATS(statistics.time_movelist_get_moves -= cpu_click(););
 	vboard.bb = *board;
 	moves = vboard_get_moves(vboard);
 #ifdef AVX512_PREFER512	// use double_flip
@@ -248,8 +248,9 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 #endif
 	movelist->wipeout_exist = wipeout_exist;
 	previous->next = NULL;
+	MOVELIST_STATS(statistics.n_movelist_wipeout += (int) wipeout_exist;);
+	MOVELIST_STATS(statistics.time_movelist_get_moves += cpu_click(););
 	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
-	SEARCH_STATS(statistics.time_movelist_get_moves += cpu_click(););
 }
 
 /**

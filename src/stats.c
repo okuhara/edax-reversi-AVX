@@ -95,10 +95,15 @@ void statistics_print(FILE *f)
 		fprintf(f,   "NWS_solve_1       = %12llu\n", statistics.n_solve_1);
 		fprintf(f,   "search_solve_0    = %12llu\n", statistics.n_search_solve_0);
 		fprintf(f,   "search_solve      = %12llu\n\n", statistics.n_search_solve);
-		fprintf(f,   "movelist_get_moves = %11llu", statistics.n_movelist_get_moves);
+	}
+
+	if (statistics.n_movelist_get_moves) {
+		fprintf(f,   "Movelist:\n"
+		             "movelist_get_moves = %11llu", statistics.n_movelist_get_moves);
 		if (options.n_task == 1 && statistics.time_movelist_get_moves)
 			fprintf(f, "  (%llu clk avg)", statistics.time_movelist_get_moves / statistics.n_movelist_get_moves);
-		fputs("\n\n\n", f);
+		fprintf(f, "\nlist has wipeout   = %11u\n\n", statistics.n_movelist_wipeout);
+		fputs("\n\n", f);
 	}
 
 	if (statistics.n_hash_found) {
