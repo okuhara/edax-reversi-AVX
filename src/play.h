@@ -40,7 +40,7 @@ typedef struct Play {
 	Move game[PLAY_GAME_SIZE];             /**< game (move sequence). */
 	int i_game;                /**< current move index. */
 	int n_game;                /**< last move index. */
-	volatile PlayState state;  /**< current state (read and written by the thread that ponders too: with play_state() and play_set_state()) */
+	ATOMIC PlayState state;    /**< current state (read and written by the thread that ponders too: with play_state() and play_set_state()) */
 	int level;                 /**< search level */
 	long long clock;           /**< internal clock */
 	struct {
@@ -59,7 +59,7 @@ typedef struct Play {
 		Thread thread;         /**< thread. */
 		Lock lock;             /**< lock. */
 		Board board;           /**< pondered position */
-		volatile bool ready;   /**< the pondered position is set, with its search: before that, nobody else reads it (play_is_pondered()) */
+		ATOMIC bool ready;     /**< the pondered position is set, with its search: before that, nobody else reads it (play_is_pondered()) */
 		Board from_board;      /**< the position when the thread was launched: the game may go on before the thread has its first turn */
 		int from_player;       /**< the player on turn there */
 		bool launched;         /**< launched thread */

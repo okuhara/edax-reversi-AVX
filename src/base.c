@@ -1947,7 +1947,7 @@ bool base_can_replace(const char *file)
 	const int l = (int) strlen(file);
 	FILE *f;
 
-	if (l < 4 || !strcmp(file + l - 4, ".wtb") == 0) return true;
+	if (l < 4 || strcmp(file + l - 4, ".wtb") != 0) return true;
 	if (!wthor_companion_path(file, "WTHOR.JOU", path, sizeof path)) return false;
 	if ((f = fopen(path, "rb")) == NULL) {
 		warn("Cannot open Wthor players' file %s: the games of %s could not be saved\n", path, file);

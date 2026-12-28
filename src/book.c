@@ -5494,7 +5494,7 @@ static int book_parallel_with(Book *book, void (*run)(BookTask*), BookTask *task
 			relax(++n_wait <= 20 ? 1 : 50); // the scan of a small book is over at once
 			finished = true;
 			for (i = 0; i < n; ++i) { done += book_task_done(task + i); if (!book_task_is_finished(task + i)) finished = false; }
-			if (!finished && book_progress_due(&next)) bprint("%s...%lld/%lld positions checked\r", progress, done, book->n_nodes);
+			if (!finished && book_progress_due(&next)) bprint("%s...%lld/%u positions checked\r", progress, done, book->n_nodes);
 		}
 		for (i = 0; i < n; ++i) if (created[i]) thread_join(thread[i]);
 	} else {
