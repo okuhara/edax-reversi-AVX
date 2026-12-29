@@ -104,11 +104,11 @@ uint64_t Flip(int pos, uint64_t P, uint64_t O)
 	svbool_t	pg;
 	const uint64_t	(*pmask)[8];
 
-	PP = svdup_u64(P);
-	OO = svdup_u64(O);
-	msb = svdup_u64(0x8000000000000000);
+	PP = svdup_n_u64(P);
+	OO = svdup_n_u64(O);
+	msb = svdup_n_u64(0x8000000000000000);
 	pmask = &lrmask[pos];
-	pg = svwhilelt_b64(0, 4);
+	pg = svwhilelt_b64_s32(0, 4);
 
 	mask = svld1_u64(pg, *pmask + 0);
 		// right: isolate non-opponent MS1B

@@ -18,15 +18,15 @@
 #define MOVE_GENERATOR_32 2		// 31.3Mnps	// best for 32bit X86
 #define MOVE_GENERATOR_ROXANE 3		// 29.0Mnps
 #define MOVE_GENERATOR_CARRY 4		// 32.6Mnps
-#define MOVE_GENERATOR_BITSCAN 5	// 32.7Mnps	// 40.7Mnps@armv8
-#define MOVE_GENERATOR_LZCNT 6
+#define MOVE_GENERATOR_BITSCAN 5	// 32.7Mnps	// 12.8Mnps@Graviton3
+#define MOVE_GENERATOR_LZCNT 6				// 12.5Mnps@Graviton3
 #define MOVE_GENERATOR_SSE 7		// 34.4Mnps	// best for generic X86-64
 #define MOVE_GENERATOR_SSE_ACEPCK 8
 #define MOVE_GENERATOR_AVX 9		// 34.7Mnps	// best for X86-64-v3
 #define MOVE_GENERATOR_AVXGFNI	10
 #define MOVE_GENERATOR_AVX512 11
-#define MOVE_GENERATOR_NEON 12				// 31.0Mnps@armv8
-#define MOVE_GENERATOR_SVE 13
+#define MOVE_GENERATOR_NEON 12				// 12.4Mnps@Graviton3
+#define MOVE_GENERATOR_SVE 13				// 12.2Mnps@Graviton3
 
 #define COUNT_LAST_FLIP_KINDERGARTEN 1	// SIMULLASTFLIP	// 33.5Mnps
 #define COUNT_LAST_FLIP_32 2		// SIMULLASTFLIP	// 33.1Mnps
