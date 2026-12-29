@@ -70,7 +70,8 @@ static inline __m128i vectorcall board_flip_next(__m128i OP, int x, __m128i flip
  */
 static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long *n_nodes, __m128i empties)
 {
-	__m128i flipped;
+	__m128i flipped1, flipped2;
+	__m128i PO = _mm_shuffle_epi32(OP, SWAP64);
 	int score, bestscore, nodes, x1, x2;
 	unsigned long long opponent;
 	// const int beta = alpha + 1;
@@ -81,70 +82,72 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 	x2 = x1 & 0xFF;	// _mm_extract_epi16(empties, 0)
 	x1 >>= 16;	// _mm_extract_epi16(empties, 1)
   #ifdef AVX512_PREFER512	// use double_flip
-	__m512i PP = _mm512_broadcastq_epi64(OP);
-	__m512i OO = _mm512_broadcastq_epi64(_mm_unpackhi_epi64(OP, OP));
-	__m512i FF = double_flip(PP, OO, x1, x2);
-	if (!TESTZ_FLIP(_mm512_castsi512_si128(FF))) {
-		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), _mm512_castsi512_si128(FF)), alpha, x2);
+	__m512i FF = double_flip(_mm512_broadcastq_epi64(OP), _mm512_broadcastq_epi64(PO), x1, x2);
+	flipped1 = _mm512_castsi512_si128(FF);
+	flipped2 = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1));
+	if (!TESTZ_FLIP(flipped1)) {
+		bestscore = mm_solve_1(_mm_xor_si128(PO, flipped1), alpha, x2);
 
-		if ((bestscore > alpha) && !TESTZ_FLIP(flipped = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)))) {
-			score = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), flipped), alpha, x1);
+		if ((bestscore > alpha) && !TESTZ_FLIP(flipped2)) {
+			score = mm_solve_1(_mm_xor_si128(PO, flipped2), alpha, x1);
 			if (score < bestscore)
 				bestscore = score;
 			nodes = 3;
 		} else	nodes = 2;
 
-	} else if (!TESTZ_FLIP(flipped = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)))) {
-		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), flipped), alpha, x1);
+	} else if (!TESTZ_FLIP(flipped2)) {
+		bestscore = mm_solve_1(_mm_xor_si128(PO, flipped2), alpha, x1);
 		nodes = 2;
 
 	} else {	// pass
 		alpha = ~alpha;	// = -alpha - 1
-		__m512i FF = double_flip(OO, PP, x1, x2);
-		if (!TESTZ_FLIP(_mm512_castsi512_si128(FF))) {
-			bestscore = mm_solve_1(_mm_xor_si128(OP, _mm512_castsi512_si128(FF)), alpha, x2);
+		FF = double_flip(_mm512_broadcastq_epi64(PO), _mm512_broadcastq_epi64(OP), x1, x2);
+		flipped1 = _mm512_castsi512_si128(FF);
+		flipped2 = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1));
+		if (!TESTZ_FLIP(flipped1)) {
+			bestscore = mm_solve_1(_mm_xor_si128(OP, flipped1), alpha, x2);
 
-			if ((bestscore > alpha) && !TESTZ_FLIP(flipped = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)))) {
-				score = mm_solve_1(_mm_xor_si128(OP, flipped), alpha, x1);
+			if ((bestscore > alpha) && !TESTZ_FLIP(flipped2)) {
+				score = mm_solve_1(_mm_xor_si128(OP, flipped2), alpha, x1);
 				if (score < bestscore)
 					bestscore = score;
 				nodes = 3;
 			} else	nodes = 2;
 
-		} else if (!TESTZ_FLIP(flipped = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)))) {
-			bestscore = mm_solve_1(_mm_xor_si128(OP, flipped), alpha, x1);
+		} else if (!TESTZ_FLIP(flipped2)) {
+			bestscore = mm_solve_1(_mm_xor_si128(OP, flipped2), alpha, x1);
 			nodes = 2;
 
   #else
-	opponent = EXTRACT_O(OP);
-	if ((NEIGHBOUR[x1] & opponent) && !TESTZ_FLIP(flipped = mm_Flip(OP, x1))) {
-		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), reduce_vflip(flipped)), alpha, x2);
+	opponent = _mm_cvtsi128_si64(PO);
+	if ((NEIGHBOUR[x1] & opponent) && !TESTZ_FLIP(flipped1 = mm_Flip(OP, x1))) {
+		bestscore = mm_solve_1(_mm_xor_si128(PO, reduce_vflip(flipped1)), alpha, x2);
 
-		if ((bestscore > alpha) && (NEIGHBOUR[x2] & opponent) && !TESTZ_FLIP(flipped = mm_Flip(OP, x2))) {
-			score = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), reduce_vflip(flipped)), alpha, x1);
+		if ((bestscore > alpha) && (NEIGHBOUR[x2] & opponent) && !TESTZ_FLIP(flipped2 = mm_Flip(OP, x2))) {
+			score = mm_solve_1(_mm_xor_si128(PO, reduce_vflip(flipped2)), alpha, x1);
 			if (score < bestscore)
 				bestscore = score;
 			nodes = 3;
 		} else	nodes = 2;
 
-	} else if ((NEIGHBOUR[x2] & opponent) && !TESTZ_FLIP(flipped = mm_Flip(OP, x2))) {
-		bestscore = mm_solve_1(_mm_xor_si128(_mm_shuffle_epi32(OP, SWAP64), reduce_vflip(flipped)), alpha, x1);
+	} else if ((NEIGHBOUR[x2] & opponent) && !TESTZ_FLIP(flipped2 = mm_Flip(OP, x2))) {
+		bestscore = mm_solve_1(_mm_xor_si128(PO, reduce_vflip(flipped2)), alpha, x1);
 		nodes = 2;
 
 	} else {	// pass - NEIGHBOUR test is almost 100% true
 		alpha = ~alpha;	// = -alpha - 1
-		if (!TESTZ_FLIP(flipped = mm_Flip(_mm_shuffle_epi32(OP, SWAP64), x1))) {
-			bestscore = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped)), alpha, x2);
+		if (!TESTZ_FLIP(flipped1 = mm_Flip(PO, x1))) {
+			bestscore = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped1)), alpha, x2);
 
-			if ((bestscore > alpha) && !TESTZ_FLIP(flipped = mm_Flip(_mm_shuffle_epi32(OP, SWAP64), x2))) {
-				score = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped)), alpha, x1);
+			if ((bestscore > alpha) && !TESTZ_FLIP(flipped2 = mm_Flip(PO, x2))) {
+				score = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped2)), alpha, x1);
 				if (score < bestscore)
 					bestscore = score;
 				nodes = 3;
 			} else	nodes = 2;
 
-		} else if (!TESTZ_FLIP(flipped = mm_Flip(_mm_shuffle_epi32(OP, SWAP64), x2))) {
-			bestscore = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped)), alpha, x1);
+		} else if (!TESTZ_FLIP(flipped2 = mm_Flip(PO, x2))) {
+			bestscore = mm_solve_1(_mm_xor_si128(OP, reduce_vflip(flipped2)), alpha, x1);
 			nodes = 2;
   #endif
 
