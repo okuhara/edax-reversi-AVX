@@ -74,140 +74,102 @@ static inline int next_valid_move_and_clr(SquareList *empties, unsigned long lon
 	return x;
 }
 
-static inline int highest_score_rounded_to_alpha(int alpha) {
-	if (alpha < SCORE_MIN + 1) return ((SCORE_MIN + 1) * 128) + 64;
-	else return (alpha * 128) + 63 + (int) (alpha < 0);
-}
-
-#ifdef AVX512_PREFER512
-
-// Use double_flip (AVX512 only)
-#define DECLARE_SEARCH_EVAL_1(SEARCH_EVAL_1,ACCUMULATE_EVAL) \
-int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)\
-{\
-	int x, x0, score, bestscore, alphathres;\
-	unsigned long long flipped, flipped0;\
-	Eval Ev;\
-	vBoard board0;\
-\
-	SEARCH_STATS(++statistics.n_search_eval_1);\
-	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);\
-\
-	if (moves) {\
-		bestscore = SCORE_INF * 128;	/* min stage */\
-		alphathres = highest_score_rounded_to_alpha(alpha);\
-\
-		board0.bb = search->board;\
-		x = NOMOVE;\
-		do {\
+// Use double_flip (AVX512)
+#define ITERATE_ACCUMULATE_EVAL_512(ACCUMULATE_EVAL,EVAL_UPDATE)	do {\
+		x = next_valid_move_and_clr(search->empties, &moves, x);\
+		if (moves) {\
+			int x0 = x;\
 			x = next_valid_move_and_clr(search->empties, &moves, x);\
-			if (moves) {\
-				x0 = x;\
-				x = next_valid_move_and_clr(search->empties, &moves, x);\
-				__m512i FF = double_flip(_mm512_broadcastq_epi64(board0.v2), _mm512_set1_epi64(search->board.opponent), x0, x);\
-				flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
-				flipped = _mm_cvtsi128_si64(_mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)));\
-				if (flipped0 == search->board.opponent)\
-					return SCORE_MIN;	/* wipeout */\
-\
-				eval_update_avx512(x0, flipped0, &Ev, &search->eval);\
-				SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
-				score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
-				if (score < bestscore) {\
-					bestscore = score;\
-					if (bestscore <= alphathres) break;\
-				}\
-			} else\
-				flipped = vboard_flip(board0, x);\
-\
-			if (flipped == search->board.opponent)\
+			__m512i FF = double_flip(_mm512_broadcastq_epi64(board0.v2), _mm512_set1_epi64(search->board.opponent), x0, x);\
+			unsigned long long flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));\
+			if (flipped0 == search->board.opponent)\
 				return SCORE_MIN;	/* wipeout */\
+			flipped = _mm_cvtsi128_si64(_mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)));\
 \
-			eval_update_avx512(x, flipped, &Ev, &search->eval);\
+			EVAL_UPDATE(x0, flipped0, &Ev, &search->eval);\
 			SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
 			score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
-			if (score < bestscore)\
+			if (score < bestscore) {\
 				bestscore = score;\
-		} while (moves && (bestscore > alphathres));\
-\
-		bestscore = div128_and_clip(bestscore);\
-\
-	} else {\
-		moves = get_moves(search->board.opponent, search->board.player);\
-		if (moves) {\
-			search_update_pass_midgame(search, &Ev);\
-			bestscore = -SEARCH_EVAL_1(search, -beta, -alpha, moves);\
-			search_restore_pass_midgame(search, &Ev);\
-		} else { /* game over */\
-			bestscore = -search_solve(search);\
-		}\
-	}\
-\
-	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);\
-	return bestscore;\
-}
-
-DECLARE_SEARCH_EVAL_1(search_eval_1_cpu, accumulate_eval_cpu)
-DECLARE_SEARCH_EVAL_1(search_eval_1_gather512, accumulate_eval_gather512)
-
-#else	// AVX512_PREFER512
-
-#define DECLARE_SEARCH_EVAL_1(SEARCH_EVAL_1,ACCUMULATE_EVAL) \
-int SEARCH_EVAL_1(Search *search, int alpha, int beta, unsigned long long moves)\
-{\
-	int x, score, bestscore, alphathres;\
-	unsigned long long flipped;\
-	Eval Ev;\
-	vBoard board0;\
-\
-	SEARCH_STATS(++statistics.n_search_eval_1);\
-	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);\
-\
-	if (moves) {\
-		bestscore = SCORE_INF * 128;	/* min stage */\
-		alphathres = highest_score_rounded_to_alpha(alpha);\
-\
-		board0.bb = search->board;\
-		x = NOMOVE;\
-		do {\
-			x = next_valid_move_and_clr(search->empties, &moves, x);\
+				if (bestscore <= alphathres) break;\
+			}\
+		} else\
 			flipped = vboard_flip(board0, x);\
-			if (flipped == search->board.opponent)\
-				return SCORE_MIN;	/* wipeout */\
 \
-			eval_update_leaf(x, flipped, &Ev, &search->eval);\
-			SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
-			score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
-			if (score < bestscore)\
-				bestscore = score;\
-		} while (moves && (bestscore > alphathres));\
+		if (flipped == search->board.opponent)\
+			return SCORE_MIN;	/* wipeout */\
 \
-		bestscore = div128_and_clip(bestscore);\
+		EVAL_UPDATE(x, flipped, &Ev, &search->eval);\
+		SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
+		score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
+		if (score < bestscore)\
+			bestscore = score;\
+	} while (moves && (bestscore > alphathres))
+
+#define ITERATE_ACCUMULATE_EVAL(ACCUMULATE_EVAL,EVAL_UPDATE)	do {\
+		x = next_valid_move_and_clr(search->empties, &moves, x);\
+		flipped = vboard_flip(board0, x);\
+		if (flipped == search->board.opponent)\
+			return SCORE_MIN;	/* wipeout */\
 \
-	} else {\
-		moves = get_moves(search->board.opponent, search->board.player);\
-		if (moves) {\
-			search_update_pass_midgame(search, &Ev);\
-			bestscore = -SEARCH_EVAL_1(search, -beta, -alpha, moves);\
-			search_restore_pass_midgame(search, &Ev);\
-		} else { /* game over */\
-			bestscore = -search_solve(search);\
-		}\
-	}\
-\
-	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);\
-	return bestscore;\
+		EVAL_UPDATE(x, flipped, &Ev, &search->eval);\
+		SEARCH_UPDATE_EVAL_NODES(search->n_nodes);\
+		score = ACCUMULATE_EVAL(60 - search->eval.n_empties + 1, &Ev);\
+		if (score < bestscore)\
+			bestscore = score;\
+	} while (moves && (bestscore > alphathres))
+
+int search_eval_1(Search *search, int alpha, int beta, unsigned long long moves)
+{
+	int x, score, bestscore, alphathres;
+	unsigned long long flipped;
+	Eval Ev;
+	vBoard board0;
+
+	SEARCH_STATS(++statistics.n_search_eval_1);
+	SEARCH_UPDATE_INTERNAL_NODES(search->n_nodes);
+
+	if (moves) {
+		bestscore = SCORE_INF * 128;	/* min stage */
+		if (alpha < SCORE_MIN + 1) alphathres = ((SCORE_MIN + 1) * 128) + 64;
+		else alphathres = (alpha * 128) + 63 + (int) (alpha < 0);	// highest score rounded to alpha
+
+		board0.bb = search->board;
+		x = NOMOVE;
+  #ifdef AVX512_PREFER512
+		if (options.use_gather >= 1)
+			ITERATE_ACCUMULATE_EVAL_512(accumulate_eval_gather512, eval_update_avx512);
+		else
+			ITERATE_ACCUMULATE_EVAL_512(accumulate_eval_cpu, eval_update_avx512);
+  #else
+    #ifdef __AVX2__
+		if (options.use_gather >= 1) {
+       #ifdef __AVX512VL__
+			if (options.use_gather > 1)
+				ITERATE_ACCUMULATE_EVAL_512(accumulate_eval_gather512, eval_update_avx512);
+			else
+       #endif
+				ITERATE_ACCUMULATE_EVAL(accumulate_eval_gather, eval_update_leaf);
+		} else
+    #endif
+			ITERATE_ACCUMULATE_EVAL(accumulate_eval_cpu, eval_update_leaf);
+  #endif
+		bestscore = div128_and_clip(bestscore);
+
+	} else {
+		moves = get_moves(search->board.opponent, search->board.player);
+		if (moves) {
+			search_update_pass_midgame(search, &Ev);
+			bestscore = -search_eval_1(search, -beta, -alpha, moves);
+			search_restore_pass_midgame(search, &Ev);
+		} else { /* game over */
+			bestscore = -search_solve(search);
+		}
+	}
+
+	assert(SCORE_MIN <= bestscore && bestscore <= SCORE_MAX);
+	return bestscore;
 }
-
-DECLARE_SEARCH_EVAL_1(search_eval_1_cpu, accumulate_eval_cpu)
-#ifdef __AVX2__
-DECLARE_SEARCH_EVAL_1(search_eval_1_gather, accumulate_eval_gather)
-#endif
-#ifdef __AVX512VL__
-DECLARE_SEARCH_EVAL_1(search_eval_1_gather512, accumulate_eval_gather512)
-#endif
-
-#endif // AVX512_PREFER512
 
 /**
  * @brief Evaluate a position at depth 2.
@@ -254,17 +216,15 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 				__m128i OP1 = _mm_or_si128(board0.v2, _mm_loadl_epi64((__m128i *) &X_TO_BIT[x]));
 				OP0 = _mm_shuffle_epi32(_mm_xor_si128(OP0, _mm512_castsi512_si128(FF)), 0x4e);
 				OP1 = _mm_shuffle_epi32(_mm_xor_si128(OP1, F1), 0x4e);
-				flipped = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));
 				_mm_storeu_si128((__m128i *) &search->board, OP0);
+				unsigned long long flipped0 = _mm_cvtsi128_si64(_mm512_castsi512_si128(FF));
+				flipped = _mm_cvtsi128_si64(F1);
+				eval_update_avx512(x0, flipped0, &search->eval, &eval0);
 
 				__m256i MM = double_get_moves(_mm256_inserti128_si256(_mm256_castsi128_si256(OP0), OP1, 1));
-				childmoves = _mm_cvtsi128_si64(_mm256_castsi256_si128(MM));
-
-				eval_update_avx512(x0, flipped, &search->eval, &eval0);
-				if (options.use_gather)
-					score = search_eval_1_gather512(search, alpha, beta, childmoves);
-				else
-					score = search_eval_1_cpu(search, alpha, beta, childmoves);
+				unsigned long long childmoves0 = _mm_cvtsi128_si64(_mm256_castsi256_si128(MM));
+				childmoves = _mm256_extract_epi64(MM, 2);
+				score = search_eval_1(search, alpha, beta, childmoves0);
 
 				if (score > bestscore) {
 					bestscore = score;
@@ -272,10 +232,8 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 					else if (bestscore > alpha) alpha = bestscore;
 				}
 
-				flipped = _mm_cvtsi128_si64(F1);
 				_mm_storeu_si128((__m128i *) &search->board, OP1);
 				eval_update_avx512(x, flipped, &search->eval, &eval0);
-				childmoves = _mm256_extract_epi64(MM, 2);
 
 			} else
   #endif
@@ -284,21 +242,7 @@ int search_eval_2(Search *search, int alpha, int beta, unsigned long long moves)
 				eval_update_leaf(x, flipped, &search->eval, &eval0);
 				childmoves = board_get_moves(&search->board);
 			}
-  #ifdef __AVX2__
-			if (options.use_gather >= 1) {
-    #ifdef __AVX512VL__
-      #ifndef AVX512_PREFER512
-				if (options.use_gather == 1)
-					score = search_eval_1_gather(search, alpha, beta, childmoves);
-				else
-      #endif
-					score = search_eval_1_gather512(search, alpha, beta, childmoves);
-    #else
-				score = search_eval_1_gather(search, alpha, beta, childmoves);
-    #endif
-			} else
-  #endif
-				score = search_eval_1_cpu(search, alpha, beta, childmoves);
+			score = search_eval_1(search, alpha, beta, childmoves);
 
 			if (score > bestscore) {
 				bestscore = score;

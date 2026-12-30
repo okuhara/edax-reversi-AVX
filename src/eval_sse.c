@@ -36,7 +36,6 @@ extern const EVAL_FEATURE_V EVAL_FEATURE_all_opponent;
 #ifdef __AVX512VL__
 void eval_update_avx512(int x, unsigned long long f, Eval *eval_out, const Eval *eval_in)
 {
-	__mmask32 even_empties = (eval_in->n_empties & 1) - 1;	// all set for even
 	__m512i	ef01 = _mm512_loadu_si512(EVAL_FEATURE[x].v16);
 	__m256i	ef2 = EVAL_FEATURE[x].v16[2];
 	__m512i	f01 = _mm512_sub_epi16(_mm512_loadu_si512(eval_in->feature.v16), ef01);
@@ -50,9 +49,10 @@ void eval_update_avx512(int x, unsigned long long f, Eval *eval_out, const Eval 
 		s01 = _mm512_add_epi16(s01, _mm512_loadu_si512(EVAL_FEATURE[xf].v16));
 		s2 = _mm256_add_epi16(s2, EVAL_FEATURE[xf].v16[2]);
 	}
-
+	__mmask32 even_empties = (eval_in->n_empties & 1) - 1;	// all set for even
 	f01 = _mm512_mask_sub_epi16(_mm512_add_epi16(f01, s01), even_empties, f01, _mm512_add_epi16(ef01, s01));
 	f2 = _mm256_mask_sub_epi16(_mm256_add_epi16(f2, s2), even_empties, f2, _mm256_add_epi16(ef2, s2));
+
 	_mm512_storeu_si512(eval_out->feature.v16, f01);
 	eval_out->feature.v16[2] = f2;
 }
