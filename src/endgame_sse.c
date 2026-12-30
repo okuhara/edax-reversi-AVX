@@ -84,18 +84,19 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
   #ifdef AVX512_PREFER512	// use double_flip
 	__m512i FF = double_flip(_mm512_broadcastq_epi64(OP), _mm512_broadcastq_epi64(PO), x1, x2);
 	flipped1 = _mm512_castsi512_si128(FF);
-	flipped2 = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1));
-	if (!TESTZ_FLIP(flipped1)) {
+	flipped2 = _mm512_extracti64x2_epi64(FF, 2);	// better code than _mm512_extracti64x4_epi64 on MSVC 19.52
+	__mmask8 nz = _mm512_test_epi64_mask(FF, FF);
+	if (nz & 0x01) {
 		bestscore = mm_solve_1(_mm_xor_si128(PO, flipped1), alpha, x2);
 
-		if ((bestscore > alpha) && !TESTZ_FLIP(flipped2)) {
+		if ((bestscore > alpha) && (nz & 0x10)) {
 			score = mm_solve_1(_mm_xor_si128(PO, flipped2), alpha, x1);
 			if (score < bestscore)
 				bestscore = score;
 			nodes = 3;
 		} else	nodes = 2;
 
-	} else if (!TESTZ_FLIP(flipped2)) {
+	} else if (nz) {
 		bestscore = mm_solve_1(_mm_xor_si128(PO, flipped2), alpha, x1);
 		nodes = 2;
 
@@ -103,18 +104,19 @@ static int vectorcall solve_2(__m128i OP, int alpha, volatile unsigned long long
 		alpha = ~alpha;	// = -alpha - 1
 		FF = double_flip(_mm512_broadcastq_epi64(PO), _mm512_broadcastq_epi64(OP), x1, x2);
 		flipped1 = _mm512_castsi512_si128(FF);
-		flipped2 = _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1));
-		if (!TESTZ_FLIP(flipped1)) {
+		flipped2 = _mm512_extracti64x2_epi64(FF, 2);
+		nz = _mm512_test_epi64_mask(FF, FF);
+		if (nz & 0x01) {
 			bestscore = mm_solve_1(_mm_xor_si128(OP, flipped1), alpha, x2);
 
-			if ((bestscore > alpha) && !TESTZ_FLIP(flipped2)) {
+			if ((bestscore > alpha) && (nz & 0x10)) {
 				score = mm_solve_1(_mm_xor_si128(OP, flipped2), alpha, x1);
 				if (score < bestscore)
 					bestscore = score;
 				nodes = 3;
 			} else	nodes = 2;
 
-		} else if (!TESTZ_FLIP(flipped2)) {
+		} else if (nz) {
 			bestscore = mm_solve_1(_mm_xor_si128(OP, flipped2), alpha, x1);
 			nodes = 2;
 

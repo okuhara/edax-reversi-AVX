@@ -200,20 +200,20 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 	vBoard vboard;
 	unsigned long long moves;
 	int x, n;
-	bool wipeout_exist = false;
 
 	MOVELIST_STATS(++statistics.n_movelist_get_moves;);
 	MOVELIST_STATS(statistics.time_movelist_get_moves -= cpu_click(););
 	vboard.bb = *board;
 	moves = vboard_get_moves(vboard);
 #ifdef AVX512_PREFER512	// use double_flip
+	unsigned char wipeout = 0;
 	__m512i PP = _mm512_broadcastq_epi64(vboard.v2);
 	__m512i OO = _mm512_set1_epi64(board->opponent);
 	movelist->n_moves = n = bit_count(moves);
 	if (n & 1) {
 		move->x = x = first_bit(moves);
 		move->flipped = vboard_flip(vboard, x);
-		wipeout_exist |= (move->flipped == vboard.bb.opponent);
+		wipeout = (move->flipped == vboard.bb.opponent);
 		move->cost = 0;
 		previous = previous->next = move++;
 		moves &= moves - 1;
@@ -227,28 +227,28 @@ void movelist_get_moves(MoveList *movelist, const Board *board)
 		_mm_storel_epi64((__m128i *) &previous->flipped, _mm512_castsi512_si128(FF));
 		// _mm512_extracti64x4_epi64 is faster than _mm512_extracti64x2_epi64 on Zen 4
 		_mm_storel_epi64((__m128i *) &move->flipped, _mm256_castsi256_si128(_mm512_extracti64x4_epi64(FF, 1)));
-		__mmask8 m = _mm512_cmpeq_epi64_mask(FF, OO);
-		wipeout_exist |= !_ktestz_mask8_u8(m, m);
+		wipeout |= _mm512_cmpeq_epi64_mask(FF, OO);
 		previous->cost = move->cost = 0;
 		previous = previous->next = move++;
 		moves &= moves - 1;
 	}
+	movelist->wipeout_exist = (wipeout != 0);
 
 #else
+	movelist->wipeout_exist = false;
 	n = 0;
 	foreach_bit (x, moves) {
 		move->x = x;
 		move->flipped = vboard_flip(vboard, x);
-		wipeout_exist |= (move->flipped == vboard.bb.opponent);
+		movelist->wipeout_exist |= (move->flipped == vboard.bb.opponent);
 		move->cost = 0;
 		previous = previous->next = move++;
 		++n;
 	}
 	movelist->n_moves = n;
 #endif
-	movelist->wipeout_exist = wipeout_exist;
 	previous->next = NULL;
-	MOVELIST_STATS(statistics.n_movelist_wipeout += (int) wipeout_exist;);
+	MOVELIST_STATS(statistics.n_movelist_wipeout += (int) movelist->wipeout_exist;);
 	MOVELIST_STATS(statistics.time_movelist_get_moves += cpu_click(););
 	assert(movelist->n_moves == get_mobility(board->player, board->opponent));
 }
